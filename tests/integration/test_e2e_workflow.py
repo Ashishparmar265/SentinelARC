@@ -20,14 +20,24 @@ import os
 
 # Test framework
 import pytest
-import docker
+try:
+    import docker
+    HAS_DOCKER = True
+except ImportError:
+    docker = None
+    HAS_DOCKER = False
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not HAS_DOCKER, reason="docker package not installed"),
+]
 
 # Project imports
 import sys
-sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from protocols.acp_schema import ACPMessage, ACPMsgType, TaskAssignPayload, LogBroadcastPayload
-from message_bus.rabbitmq_bus import RabbitMQBus
+from src.protocols.acp_schema import ACPMessage, ACPMsgType, TaskAssignPayload, LogBroadcastPayload
+from src.message_bus.rabbitmq_bus import RabbitMQBus
 
 # Configure logging for tests
 logging.basicConfig(
