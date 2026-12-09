@@ -10,8 +10,10 @@ and database record insertion.
 import json
 import logging
 import os
+import re
 import hashlib
 import tempfile
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
@@ -178,7 +180,10 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
         file_path = task_data.get("file_path")
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         if not file_path:
-            file_path = f"output/reports/{user_id}/research_report_{timestamp_str}.md"
+            safe_task = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id or ""))[:24]
+            short_uid = uuid.uuid4().hex[:6]
+            suffix = f"{safe_task}_{short_uid}" if safe_task and safe_task != "unknown" else short_uid
+            file_path = f"output/reports/{user_id}/research_report_{timestamp_str}_{suffix}.md"
 
         logger.info(f"[{self.agent_id}] Persisting report (task: {task_id}) -> {file_path}")
         
