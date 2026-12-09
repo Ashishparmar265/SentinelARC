@@ -10,6 +10,7 @@ to specialized companion agents.
 import asyncio
 import logging
 import os
+import re
 from typing import Dict, List, Any, Optional
 from datetime import datetime, timezone
 
@@ -376,6 +377,51 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         else:
             logger.warning(f"[{self.agent_id}] Unhandled data type: {payload.data_type}")
     
+    @staticmethod
+    def _normalize_doi(doi: Any) -> str:
+        if not doi or not isinstance(doi, str):
+            return ""
+        cleaned = doi.strip().lower()
+        cleaned = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", cleaned)
+        return cleaned.strip()
+
+    @staticmethod
+    def _normalize_title(title: Any) -> str:
+        if not title or not isinstance(title, str):
+            return ""
+        return " ".join(re.sub(r"[^\w\s]", "", title.lower()).split())
+
+    @classmethod
+    def _merge_and_dedupe_papers(
+        cls,
+        existing: List[Dict[str, Any]],
+        incoming: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Merge search rounds and dedupe by normalized DOI, falling back to normalized title."""
+        merged: List[Dict[str, Any]] = []
+        seen_dois: set[str] = set()
+        seen_titles: set[str] = set()
+
+        for paper in list(existing or []) + list(incoming or []):
+            doi_key = cls._normalize_doi(paper.get("doi"))
+            title_key = cls._normalize_title(paper.get("title"))
+
+            if doi_key:
+                if doi_key in seen_dois:
+                    continue
+                seen_dois.add(doi_key)
+                if title_key:
+                    seen_titles.add(title_key)
+            else:
+                if title_key and title_key in seen_titles:
+                    continue
+                if title_key:
+                    seen_titles.add(title_key)
+
+            merged.append(paper)
+
+        return merged
+
     async def _handle_search_results(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
         """Forward search candidates directly to Extraction Agent in a single batch."""
         workflow = self._get_workflow(task_id, "search_results")
@@ -383,13 +429,17 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             return
         search_data = payload.data
         results = search_data.get("results", [])
-        
-        workflow["search_results"] = results
+
+        merged_results = self._merge_and_dedupe_papers(workflow.get("search_results", []), results)
+        workflow["search_results"] = merged_results
         workflow["updated_at"] = _utcnow()
         
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Acquired {len(results)} candidate papers from Search Authority.")
+        logger.info(
+            f"[{self.agent_id}] Task {workflow['task_id']}: Acquired {len(results)} candidates "
+            f"({len(merged_results)} unique merged)."
+        )
         
-        if not results:
+        if not merged_results:
             logger.warning(f"[{self.agent_id}] Task {workflow['task_id']}: No papers found; proceeding directly to synthesis.")
             await self._assign_synthesis_task(workflow["task_id"])
             return
@@ -397,7 +447,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         self._set_stage(workflow, "extraction")
         # Delegate batch extraction to ExtractionAgent (bypassing slow individual round-trips)
         batch_task_data = {
-            "items": results[:8],
+            "items": merged_results[:8],
             "task_id": workflow["task_id"],
             "query": workflow["query"]
         }
