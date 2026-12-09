@@ -12,7 +12,7 @@ import logging
 import os
 import re
 from typing import Dict, List, Any, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .async_base_agent import AsyncBaseAgent, generate_task_id
 from ..database import SessionLocal, Workflow
@@ -131,10 +131,28 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         return self.active_workflows[task_id]
 
     def _prune_old_workflows(self, max_workflows: int = 500):
-        """Prevent memory growth under high concurrency."""
+        """Prune stale failed/cancelled/timed_out workflows (>1h) and cap completed entries."""
+        now = _utcnow()
+        one_hour_ago = now - timedelta(hours=1)
+        stale_error_statuses = {"failed", "cancelled", "timed_out"}
+
+        for k in list(self.active_workflows.keys()):
+            wf = self.active_workflows[k]
+            if wf.get("status") in stale_error_statuses:
+                ts = wf.get("updated_at") or wf.get("start_time")
+                if ts is not None:
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=timezone.utc)
+                    if ts <= one_hour_ago:
+                        self.active_workflows.pop(k, None)
+
         if len(self.active_workflows) > max_workflows:
-            completed_keys = [k for k, v in self.active_workflows.items() if v.get("status") == "completed"]
-            for k in completed_keys[:len(self.active_workflows) - max_workflows]:
+            terminal_statuses = {"completed", "failed", "cancelled", "timed_out"}
+            terminal_keys = [
+                k for k, v in self.active_workflows.items()
+                if v.get("status") in terminal_statuses
+            ]
+            for k in terminal_keys[: len(self.active_workflows) - max_workflows]:
                 self.active_workflows.pop(k, None)
 
     def _persist_workflow(self, workflow: Dict[str, Any]):
@@ -175,8 +193,9 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         self._persist_workflow(workflow)
 
     async def periodic_task(self):
-        """Run stage watchdog timeouts periodically."""
+        """Run stage watchdog timeouts and prune stale workflows periodically."""
         await self.check_stage_timeouts()
+        self._prune_old_workflows()
 
     def _is_task_cancelled(self, task_id: Optional[str]) -> bool:
         """Return True if task_id was cancelled in memory or in the persisted workflows table."""
