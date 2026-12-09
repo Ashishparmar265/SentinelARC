@@ -266,7 +266,21 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         workflow["fallback_dispatched"] = True
 
         if from_file_save_failure:
-            # Avoid dispatching back to file_save_agent if file_save_agent itself failed
+            # Avoid dispatching back to file_save_agent if file_save_agent itself failed;
+            # still persist a local fallback report file if user_id is valid.
+            uid = workflow.get("user_id", 0)
+            if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0:
+                try:
+                    from pathlib import Path
+                    import uuid as _uuid
+                    ts = now.strftime("%Y%m%d_%H%M%S")
+                    fb_dir = Path("output/reports") / str(uid)
+                    fb_dir.mkdir(parents=True, exist_ok=True)
+                    fb_path = fb_dir / f"research_report_{ts}_{workflow['task_id']}_{_uuid.uuid4().hex[:6]}_fallback.md"
+                    fb_path.write_text(fallback_text, encoding="utf-8")
+                    workflow["fallback_file_path"] = str(fb_path)
+                except Exception as fb_err:
+                    logger.warning(f"[{self.agent_id}] Emergency fallback local write failed: {fb_err}")
             return
 
         save_msg = self.create_message(

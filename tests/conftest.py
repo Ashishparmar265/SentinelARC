@@ -10,6 +10,7 @@ Provides:
 """
 
 import asyncio
+import inspect
 import io
 import json
 import os
@@ -118,13 +119,13 @@ class FakeMessageBus:
     async def dispatch(self, message: ACPMessage):
         if message.receiver_id and message.receiver_id in self.agent_subscribers:
             cb = self.agent_subscribers[message.receiver_id]
-            if asyncio.iscoroutinefunction(cb):
+            if inspect.iscoroutinefunction(cb):
                 await cb(message)
             else:
                 cb(message)
         elif message.topic and message.topic in self.topic_subscribers:
             for cb in list(self.topic_subscribers[message.topic]):
-                if asyncio.iscoroutinefunction(cb):
+                if inspect.iscoroutinefunction(cb):
                     await cb(message)
                 else:
                     cb(message)

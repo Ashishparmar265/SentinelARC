@@ -367,9 +367,33 @@ def list_reports(user_id: int):
     return files
 
 
-def read_report(path: Path) -> str:
+def list_user_reports_from_db(user_id: int):
+    """Return report metadata tuples from SQLite strictly scoped to user_id."""
+    if not user_id:
+        return []
+    db = SessionLocal()
     try:
-        return path.read_text(encoding="utf-8")
+        rows = (
+            db.query(Report)
+            .filter(Report.user_id == user_id)
+            .order_by(Report.created_at.asc())
+            .all()
+        )
+        return [(r.id, r.query, r.file_path, r.created_at) for r in rows]
+    finally:
+        db.close()
+
+
+def read_report(path: Path, user_id: Optional[int] = None, reports_dir: Path = REPORTS_DIR) -> str:
+    try:
+        resolved = Path(path).resolve()
+        if user_id is not None:
+            user_root = (reports_dir / str(user_id)).resolve()
+            if not resolved.is_relative_to(user_root):
+                raise PermissionError("Access denied: report does not belong to the active user.")
+        return resolved.read_text(encoding="utf-8")
+    except PermissionError:
+        raise
     except Exception as e:
         return f"Failed to read report: {e}"
 
@@ -499,27 +523,45 @@ def extract_summary_from_report(markdown_content: str) -> str:
     return markdown_content.strip()
 
 
-def delete_report(report_id: int, file_path: str, user_id: int):
-    """Delete report from SQLite database and associated files on disk."""
+def delete_report(
+    report_id: int,
+    file_path: str,
+    user_id: int,
+    reports_dir: Path = REPORTS_DIR,
+) -> bool:
+    """Delete report from SQLite database and associated files on disk ONLY if owned by user_id."""
+    if not user_id or not report_id:
+        return False
+
+    owned_file_path: Optional[str] = None
+    db = SessionLocal()
     try:
-        db = SessionLocal()
         rep = db.query(Report).filter(Report.id == report_id, Report.user_id == user_id).first()
-        if rep:
-            db.delete(rep)
-            db.commit()
-        db.close()
+        if not rep:
+            return False
+        owned_file_path = rep.file_path
+        db.delete(rep)
+        db.commit()
     except Exception as e:
         print(f"Error deleting report row: {e}")
+        return False
+    finally:
+        db.close()
 
-    # Remove associated files
-    p = Path(file_path)
+    # Remove associated files strictly within the owning user's report directory
+    user_root = (reports_dir / str(user_id)).resolve()
+    p = Path(owned_file_path)
     for ext in [".md", ".html", ".meta.json"]:
         target = p.with_suffix(ext)
-        if target.exists():
-            try:
-                target.unlink()
-            except OSError:
-                pass
+        try:
+            resolved_target = target.resolve()
+            if not resolved_target.is_relative_to(user_root):
+                continue
+            if resolved_target.exists():
+                resolved_target.unlink()
+        except OSError:
+            pass
+    return True
 
 
 def _backfill_reports_from_disk(user_id: int, reports_dir: Path = REPORTS_DIR) -> int:
@@ -783,14 +825,7 @@ def main():
         st.session_state["_backfilled"] = True
 
     def _load_all_reports():
-        db = SessionLocal()
-        rows = (db.query(Report)
-                  .filter(Report.user_id == user_id)
-                  .order_by(Report.created_at.asc())
-                  .all())
-        result = [(r.id, r.query, r.file_path, r.created_at) for r in rows]
-        db.close()
-        return result
+        return list_user_reports_from_db(user_id)
 
     all_reports = _load_all_reports()
 
@@ -1073,7 +1108,12 @@ def main():
         elif item["type"] == "report":
             path = Path(item["path"])
             if path.exists():
-                content = read_report(path)
+                try:
+                    content = read_report(path, user_id=user_id)
+                except PermissionError:
+                    with st.chat_message("assistant"):
+                        st.error("Access denied to report.")
+                    continue
                 papers = extract_paper_links(content)
                 summary_md = extract_summary_from_report(content)
 
