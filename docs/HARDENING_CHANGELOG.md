@@ -139,3 +139,22 @@ Branch: `hardening/security-logic-tests`
 - **Auth Coverage (`tests/test_s3_api_auth_and_validation.py`, `tests/test_s4_sessions.py`, `tests/test_s5_auth_policy.py`):** Covers lockout, expired sessions, registration rate limiting, missing/incorrect `X-Internal-Key` → 401, and `ALLOWED_CHAT_MODELS`.
 - **Report Quality Validator (`src/quality.py`, `tests/test_p3_quality_validator.py`):** Implemented pure `validate_report_quality()` verifying sections, citation URL syntax, source DOI grounding, source count / fallback marking, and confidence banner consistency.
 - **CI Pipeline (`.github/workflows/deploy.yml`):** Added `requirements-dev.txt` installation and `pytest -q --cov=src --cov=async_main` to `lint-and-test`, gating `deploy-to-oracle-cloud` (`needs: lint-and-test`).
+
+---
+
+## Part 4 — Blockers Found in Independent Review
+
+### B1. Copy legacy DB to `data/` before `git reset --hard` (commit `203f9d9`)
+- **What changed:** `.github/workflows/deploy.yml` now copies `output/sentinelarc.db` to `data/sentinelarc.db` when the latter does not exist, *before* `git fetch` / `git reset --hard`. Without this, the reset deletes the newly-untracked `output/sentinelarc.db` and the app's startup migration finds nothing, so it starts with an empty database.
+- **Files touched:** `.github/workflows/deploy.yml`.
+- **Tests:** `tests/test_b1_deploy_migration.py`.
+
+### B2. Recover orphaned `in_progress` workflows after restart (commit `96b43f3`)
+- **What changed:** `AsyncOrchestratorAgent.start()` calls `recover_interrupted_workflows()`, which marks persisted `in_progress` rows as `failed` ("Interrupted by server restart"). `check_workflow_limits()` in `async_main.py` ignores `in_progress` workflows not updated within `STALE_WORKFLOW_MINUTES` (default 15). Previously a restart could block a user's research permanently, and after 3 such rows the global limit blocked every user.
+- **Files touched:** `src/agents/async_orchestrator.py`, `async_main.py`.
+- **Tests:** `tests/test_b2_orphaned_workflows.py`.
+
+### B3. Ignore late results for workflows no longer in progress (commit `578c3d8`)
+- **What changed:** `_get_workflow(..., require_in_progress=True)` is used by `_handle_search_results`, `_handle_extracted_batch`, `_handle_fact_check_results`, `_assign_synthesis_task` and `_handle_synthesis_report`, so results for `timed_out`, `failed` or `cancelled` workflows no longer move the pipeline forward and produce a duplicate report.
+- **Files touched:** `src/agents/async_orchestrator.py`.
+- **Tests:** `tests/test_b3_late_results.py`.

@@ -131,6 +131,8 @@ SentinelARC/
 * [Contributing Guide](docs/CONTRIBUTING.md): Local environment setup, coding standards, and testing procedures.
 * [Phantom Supervisor Integration](Phantom_Supervisor_Integration.md): Technical breakdown of the AMQP heartbeat proxy and CRIU memory freezing.
 * [System Validation Report](SYSTEM_VALIDATION_REPORT.md): Load testing and QA validation results.
+* [Security Audit & Production Hardening Report](docs/SECURITY_AUDIT_AND_HARDENING.md): Pre-launch audit findings, fixes (S1–S7, L1–L15, B1–B3), verification results, deployment runbook, and lessons learned.
+* [Hardening Changelog](docs/HARDENING_CHANGELOG.md): Item-by-item list of changes, files touched, and covering tests.
 
 ## License
 
