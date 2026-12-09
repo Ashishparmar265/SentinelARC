@@ -83,12 +83,14 @@ services:
       - RABBITMQ_URL=amqp://synapse:synapse123@127.0.0.1:5673/
       - PRIMARY_TOOLING_URL=http://primary-tooling-server:8001
       - FILESYSTEM_URL=http://filesystem-server:8002
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
       - METRICS_ENABLED=true
     env_file:
       - .env
     volumes:
       - ./src:/app/src
       - ./async_main.py:/app/async_main.py
+      - ./data:/app/data
       - ./output:/app/output
       - ./temp:/app/temp
       - ./logs:/app/logs
@@ -109,11 +111,13 @@ services:
     restart: always
     environment:
       - SYNAPSE_API_URL=http://synapse-agents:8000
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
     ports:
       - "8501:8501"
     volumes:
       - ./streamlit_app.py:/app/streamlit_app.py
       - ./src:/app/src
+      - ./data:/app/data
       - ./output:/app/output
       - ./temp:/app/temp
     depends_on:

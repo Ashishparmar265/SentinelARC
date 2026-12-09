@@ -71,7 +71,7 @@ COPY src/ ./src/
 COPY async_main.py .
 
 # Create directories for volumes
-RUN mkdir -p /app/output /app/temp /app/logs /snapshots
+RUN mkdir -p /app/data /app/output /app/temp /app/logs /snapshots
 
 # Install phantom supervisor interceptor
 COPY phantom-supervisor/interceptor.cpp /app/

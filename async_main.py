@@ -16,6 +16,7 @@ from pydantic import BaseModel
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
+from src.database import init_db
 from src.message_bus.rabbitmq_bus import RabbitMQBus
 from src.agents.async_orchestrator import AsyncOrchestratorAgent
 from src.agents.async_search_agent import AsyncSearchAgent
@@ -60,6 +61,7 @@ async def initialize_system():
         return
 
     load_dotenv()
+    init_db()
     rabbitmq_url = os.getenv("RABBITMQ_URL", "amqp://synapse:synapse123@rabbitmq:5672/")
     mcp_servers = {
         "primary_tooling": os.getenv("PRIMARY_TOOLING_URL", "http://primary-tooling-server:8001"),

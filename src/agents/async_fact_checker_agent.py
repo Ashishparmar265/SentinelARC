@@ -24,18 +24,13 @@ from typing import Dict, List, Tuple, Any, Optional
 import requests
 
 from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from ..database import get_sqlite_path
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
     DataSubmitPayload, LogBroadcastPayload, ValidationRequestPayload, ValidationResponsePayload
 )
 
 logger = logging.getLogger(__name__)
-
-DB_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "output",
-    "sentinelarc.db"
-)
 
 
 class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
@@ -62,8 +57,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
     def _init_fact_cache(self):
         """Initialize SQLite fact-check cache table."""
         try:
-            os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-            with sqlite3.connect(DB_PATH, timeout=10.0) as conn:
+            db_path = get_sqlite_path()
+            with sqlite3.connect(db_path, timeout=10.0) as conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS fact_check_cache (
                         claim_hash TEXT PRIMARY KEY,
@@ -85,7 +80,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
     def _check_fact_cache(self, claim_hash: str) -> Optional[Dict[str, Any]]:
         """Look up existing verification in SQLite cache."""
         try:
-            with sqlite3.connect(DB_PATH, timeout=5.0) as conn:
+            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning FROM fact_check_cache WHERE claim_hash = ?",
@@ -108,7 +103,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
     def _save_fact_cache(self, claim_hash: str, claim: str, premise: str, res: Dict[str, Any]):
         """Save verified claim result to SQLite cache."""
         try:
-            with sqlite3.connect(DB_PATH, timeout=5.0) as conn:
+            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 conn.execute(
                     """INSERT OR REPLACE INTO fact_check_cache 
                        (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning)

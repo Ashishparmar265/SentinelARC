@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 # Copy the dashboard app + theme config
 COPY streamlit_app.py .
 COPY .streamlit/ .streamlit/
+RUN mkdir -p /app/data /app/output /app/temp
 
 EXPOSE 8501
 

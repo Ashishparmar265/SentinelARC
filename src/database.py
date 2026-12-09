@@ -1,17 +1,83 @@
+import logging
 import os
+import sqlite3
+from typing import List, Optional
+
 try:
     import passlib.hash
     HAS_PASSLIB = True
 except ImportError:
     HAS_PASSLIB = False
 from sqlalchemy import create_engine, Column, Integer, String, Text, ForeignKey, DateTime
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from sqlalchemy.sql import func
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///output/sentinelarc.db")
+logger = logging.getLogger(__name__)
 
-# Ensure the output directory exists so SQLite doesn't throw OperationalError
-os.makedirs("output", exist_ok=True)
+
+def get_database_url() -> str:
+    """Resolve DATABASE_URL with a default pointing to data/sentinelarc.db (or /app/data in container)."""
+    env_url = os.getenv("DATABASE_URL")
+    if env_url:
+        return env_url
+    if os.path.isdir("/app/data"):
+        return "sqlite:////app/data/sentinelarc.db"
+    return "sqlite:///data/sentinelarc.db"
+
+
+def get_sqlite_path() -> str:
+    """Derive the local SQLite filesystem path from DATABASE_URL and ensure its parent exists."""
+    url_str = get_database_url()
+    url = make_url(url_str)
+    db_path = url.database or "data/sentinelarc.db"
+    if db_path != ":memory:":
+        parent = os.path.dirname(db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+    return db_path
+
+
+def migrate_legacy_db_if_needed(
+    target_path: Optional[str] = None,
+    legacy_paths: Optional[List[str]] = None,
+) -> bool:
+    """Copy legacy output/sentinelarc.db to the new data/ path once if target is missing."""
+    target = target_path or get_sqlite_path()
+    if target == ":memory:" or os.path.exists(target):
+        return False
+
+    # Only auto-copy from legacy output/ when targeting the real data DB location
+    if legacy_paths is None:
+        allowed_targets = {
+            os.path.abspath("/app/data/sentinelarc.db"),
+            os.path.abspath(os.path.join("data", "sentinelarc.db")),
+        }
+        if os.path.abspath(target) not in allowed_targets:
+            return False
+        candidates = ["/app/output/sentinelarc.db", os.path.join("output", "sentinelarc.db")]
+    else:
+        candidates = legacy_paths
+
+    for src in candidates:
+        if os.path.exists(src) and os.path.isfile(src):
+            parent = os.path.dirname(target)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            src_conn = sqlite3.connect(src)
+            dst_conn = sqlite3.connect(target)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+            logger.info(f"[Database] Migrated legacy SQLite database from '{src}' to '{target}'")
+            return True
+    return False
+
+
+DATABASE_URL = get_database_url()
+get_sqlite_path()
 
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -70,6 +136,7 @@ class Report(Base):
     owner = relationship("User", back_populates="reports")
 
 def init_db():
+    migrate_legacy_db_if_needed()
     Base.metadata.create_all(bind=engine)
     # Automatic migration: ensure newly added columns exist in older SQLite DB files
     try:

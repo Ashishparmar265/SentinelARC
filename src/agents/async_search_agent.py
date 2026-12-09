@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 
 from .async_base_agent import AsyncBaseAgent
+from ..database import get_sqlite_path
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload,
     DataSubmitPayload
@@ -65,10 +66,9 @@ class AsyncSearchAgent(AsyncBaseAgent):
         logger.info(f"[{self.agent_id}] 🚀 Multi-Source Academic Search Agent Initialized (HyDE + Cache + Citation Tree)")
 
     def _init_search_cache(self):
-        """Initialize SQLite search cache table in output/sentinelarc.db."""
+        """Initialize SQLite search cache table."""
         try:
-            db_candidates = ["output/sentinelarc.db", "/app/output/sentinelarc.db"]
-            target_db = next((p for p in db_candidates if os.path.exists(os.path.dirname(p))), "output/sentinelarc.db")
+            target_db = get_sqlite_path()
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()
             cursor.execute("""
@@ -87,8 +87,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
     def _check_cache(self, query: str) -> Optional[List[Dict[str, Any]]]:
         """Check if identical query was executed within 24 hours."""
         try:
-            db_candidates = ["output/sentinelarc.db", "/app/output/sentinelarc.db"]
-            target_db = next((p for p in db_candidates if os.path.exists(os.path.dirname(p))), "output/sentinelarc.db")
+            target_db = get_sqlite_path()
             q_hash = hashlib.sha256(query.strip().lower().encode()).hexdigest()
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()
@@ -110,8 +109,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
     def _save_cache(self, query: str, papers: List[Dict[str, Any]]):
         """Save search candidates to SQLite cache for instant subsequent retrieval."""
         try:
-            db_candidates = ["output/sentinelarc.db", "/app/output/sentinelarc.db"]
-            target_db = next((p for p in db_candidates if os.path.exists(os.path.dirname(p))), "output/sentinelarc.db")
+            target_db = get_sqlite_path()
             q_hash = hashlib.sha256(query.strip().lower().encode()).hexdigest()
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()

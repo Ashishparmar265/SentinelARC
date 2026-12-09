@@ -116,10 +116,9 @@ def test_mcp_filesystem_suite(tmp_path, monkeypatch):
     assert root_del_res.status_code in [400, 403], "Cannot delete root directory"
 
 
-def test_file_save_agent_components(tmp_path, monkeypatch, fake_bus):
+def test_file_save_agent_components(tmp_path, monkeypatch, fake_bus, temp_db):
     """Verify FileSaveAgent atomic fallback, HTML export, metadata sidecar, and DB insertion."""
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "output").mkdir(parents=True, exist_ok=True)
 
     agent = AsyncFileSaveAgent("test_file_save_agent", fake_bus, {})
 
@@ -144,26 +143,7 @@ def test_file_save_agent_components(tmp_path, monkeypatch, fake_bus):
     assert "Deep Learning Synthesis" in html
     assert "task-12345" in html
 
-    # Test DB registration with SQLite
-    db_path = tmp_path / "output" / "sentinelarc.db"
-    import sqlite3
-    conn = sqlite3.connect(str(db_path))
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS reports (
-            id INTEGER PRIMARY KEY,
-            user_id INTEGER,
-            file_path TEXT,
-            query TEXT,
-            file_size INTEGER,
-            checksum TEXT,
-            meta_file_path TEXT,
-            format TEXT,
-            created_at TIMESTAMP
-        )
-    """)
-    conn.commit()
-    conn.close()
-
+    # Test DB registration into temp_db via get_sqlite_path()
     agent._persist_db_record(
         user_id=42,
         file_path=test_path,
@@ -172,6 +152,13 @@ def test_file_save_agent_components(tmp_path, monkeypatch, fake_bus):
         checksum=chk,
         meta_file_path=os.path.join(str(tmp_path), "out", "sample.meta.json")
     )
+
+    import sqlite3
+    conn = sqlite3.connect(str(temp_db))
+    rows = conn.execute("SELECT user_id, query, checksum FROM reports WHERE user_id = 42").fetchall()
+    conn.close()
+    assert len(rows) == 1
+    assert rows[0] == (42, "AI in Medicine", chk)
 
 
 def test_database_migration(tmp_path, monkeypatch):

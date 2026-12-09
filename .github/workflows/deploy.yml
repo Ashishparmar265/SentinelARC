@@ -49,6 +49,17 @@ jobs:
         script_stop: true
         script: |
           cd /home/opc/SentinelARC
+          echo "💾 Backing up SQLite database before deploy..."
+          mkdir -p backups
+          TS=$(date -u +%Y%m%d_%H%M%S)
+          if [ -f data/sentinelarc.db ]; then
+            cp data/sentinelarc.db "backups/sentinelarc_${TS}.db"
+            ls -1t backups/sentinelarc_*.db 2>/dev/null | tail -n +11 | xargs -r rm -f
+          fi
+          if [ -f output/sentinelarc.db ]; then
+            cp output/sentinelarc.db "backups/legacy_output_sentinelarc_${TS}.db"
+            ls -1t backups/legacy_output_sentinelarc_*.db 2>/dev/null | tail -n +11 | xargs -r rm -f
+          fi
           echo "📥 Pulling latest updates from GitHub..."
           git fetch origin main
           git reset --hard origin/main

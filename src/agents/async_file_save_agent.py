@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 
 from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from ..database import get_sqlite_path
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
     DataSubmitPayload, LogBroadcastPayload
@@ -331,8 +332,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
         """Insert report metadata into SQLite database with schema compatibility."""
         try:
             import sqlite3
-            db_candidates = ["output/sentinelarc.db", "/app/output/sentinelarc.db"]
-            target_db = next((p for p in db_candidates if os.path.exists(os.path.dirname(p))), "output/sentinelarc.db")
+            target_db = get_sqlite_path()
             
             clean_rel_path = file_path.replace("/app/", "")
             clean_meta_path = meta_file_path.replace("/app/", "") if meta_file_path else None

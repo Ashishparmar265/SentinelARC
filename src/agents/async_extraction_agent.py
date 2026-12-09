@@ -22,6 +22,7 @@ from typing import Dict, List, Any, Optional, Tuple
 import requests
 
 from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from ..database import get_sqlite_path
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
     DataSubmitPayload, LogBroadcastPayload
@@ -70,10 +71,9 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
         logger.info(f"[{self.agent_id}] Async Extraction Agent initialized (IMRAD + Unpaywall + CORE + DocCache)")
 
     def _init_document_cache(self):
-        """Initialize SQLite document cache table in output/sentinelarc.db."""
+        """Initialize SQLite document cache table."""
         try:
-            db_candidates = ["output/sentinelarc.db", "/app/output/sentinelarc.db"]
-            target_db = next((p for p in db_candidates if os.path.exists(os.path.dirname(p))), "output/sentinelarc.db")
+            target_db = get_sqlite_path()
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()
             cursor.execute("""
@@ -99,8 +99,7 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
         if not key:
             return None
         try:
-            db_candidates = ["output/sentinelarc.db", "/app/output/sentinelarc.db"]
-            target_db = next((p for p in db_candidates if os.path.exists(os.path.dirname(p))), "output/sentinelarc.db")
+            target_db = get_sqlite_path()
             doc_hash = hashlib.sha256(key.strip().lower().encode()).hexdigest()
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()
@@ -133,8 +132,7 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
         if not key or not doc_data.get("content"):
             return
         try:
-            db_candidates = ["output/sentinelarc.db", "/app/output/sentinelarc.db"]
-            target_db = next((p for p in db_candidates if os.path.exists(os.path.dirname(p))), "output/sentinelarc.db")
+            target_db = get_sqlite_path()
             doc_hash = hashlib.sha256(key.strip().lower().encode()).hexdigest()
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()
