@@ -7,6 +7,7 @@ atomic writes with SHA-256 integrity checks, metadata sidecar creation, multi-fo
 and database record insertion.
 """
 
+import html
 import json
 import logging
 import os
@@ -94,26 +95,31 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
 
     def _generate_html_report(self, query: str, content: str, task_id: str, timestamp_str: str) -> str:
         """Render a clean, styled HTML report from markdown content."""
+        safe_query = html.escape(str(query or ""), quote=True)
+        safe_task_id = html.escape(str(task_id or ""), quote=True)
+        safe_timestamp = html.escape(str(timestamp_str or ""), quote=True)
+
         html_body = ""
         try:
             from markdown_it import MarkdownIt
-            md = MarkdownIt()
+            md = MarkdownIt("commonmark", {"html": False})
             html_body = md.render(content)
         except Exception:
-            # Fallback simple converter
+            # Fallback simple converter with full HTML escaping
             lines = content.split("\n")
             html_lines = []
             for line in lines:
-                if line.startswith("# "):
-                    html_lines.append(f"<h1>{line[2:]}</h1>")
-                elif line.startswith("## "):
-                    html_lines.append(f"<h2>{line[3:]}</h2>")
-                elif line.startswith("### "):
-                    html_lines.append(f"<h3>{line[4:]}</h3>")
-                elif line.startswith("- "):
-                    html_lines.append(f"<li>{line[2:]}</li>")
-                elif line.strip():
-                    html_lines.append(f"<p>{line}</p>")
+                escaped_line = html.escape(line, quote=True)
+                if escaped_line.startswith("# "):
+                    html_lines.append(f"<h1>{escaped_line[2:]}</h1>")
+                elif escaped_line.startswith("## "):
+                    html_lines.append(f"<h2>{escaped_line[3:]}</h2>")
+                elif escaped_line.startswith("### "):
+                    html_lines.append(f"<h3>{escaped_line[4:]}</h3>")
+                elif escaped_line.startswith("- "):
+                    html_lines.append(f"<li>{escaped_line[2:]}</li>")
+                elif escaped_line.strip():
+                    html_lines.append(f"<p>{escaped_line}</p>")
             html_body = "\n".join(html_lines)
 
         return f"""<!DOCTYPE html>
@@ -121,7 +127,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SentinelARC Research Report: {query}</title>
+  <title>SentinelARC Research Report: {safe_query}</title>
   <style>
     body {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -163,7 +169,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
 </head>
 <body>
   <div class="container">
-    <div class="badge"><strong>SentinelARC Report</strong> | Query: {query} | Generated: {timestamp_str} | Task: {task_id}</div>
+    <div class="badge"><strong>SentinelARC Report</strong> | Query: {safe_query} | Generated: {safe_timestamp} | Task: {safe_task_id}</div>
     {html_body}
   </div>
 </body>

@@ -45,3 +45,4 @@ sqlalchemy>=2.0.0
 passlib[bcrypt]
 
 PyPDF2==3.0.1
+markdown-it-py>=3.0.0
