@@ -118,8 +118,15 @@ class UserSession(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     token = Column(String(255), unique=True, index=True, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+
     user = relationship("User", back_populates="sessions")
+
+
+class SchemaMigration(Base):
+    __tablename__ = "schema_migrations"
+    name = Column(String(128), primary_key=True)
+    applied_at = Column(DateTime(timezone=True), server_default=func.now())
 
 class Report(Base):
     __tablename__ = "reports"
@@ -152,6 +159,24 @@ def init_db():
                 conn.execute(text("ALTER TABLE reports ADD COLUMN meta_file_path VARCHAR(500)"))
             if "format" not in cols:
                 conn.execute(text("ALTER TABLE reports ADD COLUMN format VARCHAR(20) DEFAULT 'markdown'"))
+
+            sess_res = conn.execute(text("PRAGMA table_info(user_sessions)"))
+            sess_cols = {row[1] for row in sess_res.fetchall()}
+            if "expires_at" not in sess_cols:
+                conn.execute(text("ALTER TABLE user_sessions ADD COLUMN expires_at DATETIME"))
+
+            # One-time migration: purge pre-hardening plaintext/non-expiring session tokens
+            mig_name = "s4_purge_plaintext_sessions_v1"
+            mig_row = conn.execute(
+                text("SELECT 1 FROM schema_migrations WHERE name = :name"),
+                {"name": mig_name},
+            ).fetchone()
+            if not mig_row:
+                conn.execute(text("DELETE FROM user_sessions"))
+                conn.execute(
+                    text("INSERT INTO schema_migrations (name) VALUES (:name)"),
+                    {"name": mig_name},
+                )
             conn.commit()
     except Exception as e:
         print(f"[Database] Migration check: {e}")

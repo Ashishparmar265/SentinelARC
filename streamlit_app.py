@@ -6,19 +6,73 @@ import time
 from io import BytesIO
 from typing import Dict, List, Optional, Any
 from datetime import datetime
+from urllib.parse import quote
 
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
 from src.database import SessionLocal, User, Report, init_db
-from src.session_utils import create_session, verify_session, delete_session
+from src.session_utils import (
+    create_session,
+    verify_session,
+    delete_session,
+    REMEMBER_ME_TTL_SECONDS,
+    DEFAULT_SESSION_TTL_SECONDS,
+)
 
 # Initialize database tables
 init_db()
 
 API_URL = os.getenv("SYNAPSE_API_URL", "http://localhost:8000")
 REPORTS_DIR = Path("output/reports")
+SESSION_COOKIE_NAME = "sentinelarc_session"
+
+
+def get_session_cookie() -> Optional[str]:
+    """Read the session token cookie from Streamlit request context."""
+    try:
+        cookies = getattr(st.context, "cookies", None)
+        if cookies:
+            return cookies.get(SESSION_COOKIE_NAME)
+    except Exception:
+        pass
+    return None
+
+
+def build_set_session_cookie_html(token: str, max_age: int) -> str:
+    """Build minimal JS snippet setting a Secure, SameSite=Strict session cookie."""
+    encoded = quote(token, safe="")
+    cookie_val = (
+        f"{SESSION_COOKIE_NAME}={encoded}; Path=/; Max-Age={int(max_age)}; "
+        f"Secure; SameSite=Strict"
+    )
+    return (
+        "<script>(function(){"
+        f"var c = {json.dumps(cookie_val)};"
+        "try{window.parent.document.cookie=c;}catch(e){document.cookie=c;}"
+        "})();</script>"
+    )
+
+
+def build_clear_session_cookie_html() -> str:
+    """Build minimal JS snippet clearing the session cookie."""
+    cookie_val = (
+        f"{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; "
+        f"Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=Strict"
+    )
+    return (
+        "<script>(function(){"
+        f"var c = {json.dumps(cookie_val)};"
+        "try{window.parent.document.cookie=c;}catch(e){document.cookie=c;}"
+        "})();</script>"
+    )
+
+
+def _flush_pending_cookie_script():
+    html_snippet = st.session_state.pop("_pending_cookie_html", None)
+    if html_snippet:
+        components.html(html_snippet, height=0, width=0)
 
 
 def show_login_page():
@@ -90,13 +144,12 @@ def show_login_page():
                             st.session_state["_authenticated_user_id"] = user.id
                             st.session_state["chat_history"] = []
                             st.session_state["shown_reports"] = set()
-                            
-                            if remember_me:
-                                token = create_session(user.id)
-                                st.query_params["session"] = token
-                            else:
-                                st.query_params.clear()
-                                
+
+                            token = create_session(user.id, remember_me=remember_me)
+                            max_age = REMEMBER_ME_TTL_SECONDS if remember_me else DEFAULT_SESSION_TTL_SECONDS
+                            st.session_state["session_token"] = token
+                            st.session_state["_pending_cookie_html"] = build_set_session_cookie_html(token, max_age)
+
                             st.toast("👋 Welcome back to SentinelARC!")
                             st.rerun()
                         else:
@@ -348,24 +401,26 @@ def main():
         initial_sidebar_state="expanded"
     )
 
-    # Check for existing session token in query params
-    if not st.session_state.get("authenticated"):
-        session_token = st.query_params.get("session")
+    # Check for existing session token in request cookie
+    skip_cookie_once = st.session_state.pop("_skip_cookie_once", False)
+    if not st.session_state.get("authenticated") and not skip_cookie_once:
+        session_token = get_session_cookie()
         if session_token:
             user_info = verify_session(session_token)
             if user_info:
                 # Wipe any residual session state
                 for k in list(st.session_state.keys()):
-                    del st.session_state[k]
+                    if k != "_pending_cookie_html":
+                        del st.session_state[k]
                 st.session_state["authenticated"] = True
                 st.session_state["user_id"] = user_info["id"]
                 st.session_state["username"] = user_info["username"]
                 st.session_state["_authenticated_user_id"] = user_info["id"]
+                st.session_state["session_token"] = session_token
                 st.session_state["chat_history"] = []
                 st.session_state["shown_reports"] = set()
             else:
-                # Invalidate stale token from query params
-                st.query_params.clear()
+                st.session_state["_pending_cookie_html"] = build_clear_session_cookie_html()
 
     # Modern SaaS CSS Design
     st.markdown(
@@ -539,8 +594,11 @@ def main():
     )
 
     if not st.session_state.get("authenticated"):
+        _flush_pending_cookie_script()
         show_login_page()
         return
+
+    _flush_pending_cookie_script()
 
     user_id = st.session_state.get("user_id")
     username = st.session_state.get("username", "User")
@@ -615,13 +673,14 @@ def main():
         with user_c2:
             st.markdown("<div style='padding-top: 10px;'>", unsafe_allow_html=True)
             if st.button("Sign Out", key="btn_signout", use_container_width=True):
-                session_token = st.query_params.get("session")
+                session_token = get_session_cookie() or st.session_state.get("session_token")
                 if session_token:
                     delete_session(session_token)
-                st.query_params.clear()
                 # Completely wipe all session state to prevent state leaking to next user
                 for k in list(st.session_state.keys()):
                     del st.session_state[k]
+                st.session_state["_pending_cookie_html"] = build_clear_session_cookie_html()
+                st.session_state["_skip_cookie_once"] = True
                 st.rerun()
             st.markdown("</div>", unsafe_allow_html=True)
 
