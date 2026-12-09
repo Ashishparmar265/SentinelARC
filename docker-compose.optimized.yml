@@ -9,9 +9,6 @@ services:
       RABBITMQ_DEFAULT_USER: synapse
       RABBITMQ_DEFAULT_PASS: synapse123
       RABBITMQ_DEFAULT_VHOST: /
-    ports:
-      - "5672:5672"
-      - "15672:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "ping"]
       interval: 10s
@@ -26,8 +23,6 @@ services:
       dockerfile: docker/mcp-servers.Dockerfile
     container_name: synapse-primary-tooling
     restart: always
-    ports:
-      - "8001:8001"
     environment:
       - RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
       - SERVER_PORT=8001
@@ -49,8 +44,6 @@ services:
       dockerfile: docker/mcp-servers.Dockerfile
     container_name: synapse-filesystem
     restart: always
-    ports:
-      - "8002:8002"
     environment:
       - RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
       - SERVER_PORT=8002
@@ -75,10 +68,10 @@ services:
       context: .
       dockerfile: docker/agents.Dockerfile
     container_name: synapse-agents
+    # Required by Phantom Supervisor (CRIU) wired in docker/agents.Dockerfile (/app/interceptor + lifecycle_manager.sh)
+    # to checkpoint/restore the Python agent process via kernel namespaces and ptrace into /snapshots.
     privileged: true
     restart: always
-    ports:
-      - "8000:8000"
     environment:
       - RABBITMQ_URL=amqp://synapse:synapse123@127.0.0.1:5673/
       - PRIMARY_TOOLING_URL=http://primary-tooling-server:8001
@@ -112,8 +105,6 @@ services:
     environment:
       - SYNAPSE_API_URL=http://synapse-agents:8000
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
-    ports:
-      - "8501:8501"
     volumes:
       - ./streamlit_app.py:/app/streamlit_app.py
       - ./src:/app/src
@@ -129,8 +120,6 @@ services:
     image: prom/prometheus:v2.48.0
     container_name: synapse-prometheus
     restart: always
-    ports:
-      - "9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
@@ -140,7 +129,6 @@ services:
       - '--web.console.libraries=/usr/share/prometheus/console_libraries'
       - '--web.console.templates=/usr/share/prometheus/consoles'
       - '--web.enable-lifecycle'
-      - '--web.enable-admin-api'
     networks:
       - synapse-network
     depends_on:
@@ -152,8 +140,6 @@ services:
     image: grafana/grafana:10.2.0
     container_name: synapse-grafana
     restart: always
-    ports:
-      - "3000:3000"
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=synapse123
       - GF_LOG_LEVEL=info
