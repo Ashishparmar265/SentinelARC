@@ -4,14 +4,16 @@ Async Main Application - FastAPI Service Edition
 """
 
 import asyncio
-import os
-import sys
 import logging
+import os
+import secrets
+import shutil
+import sys
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 from dotenv import load_dotenv
-from fastapi import FastAPI, BackgroundTasks, HTTPException
-from pydantic import BaseModel
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field, field_validator
 
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
@@ -38,15 +40,69 @@ state = {
 }
 
 class ResearchRequest(BaseModel):
-    query: str
+    query: str = Field(..., min_length=1, max_length=1000)
     user_id: int
     task_id: str = "default_task"
 
+    @field_validator("query")
+    @classmethod
+    def validate_query_not_blank(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("query must not be empty")
+        if len(stripped) > 1000:
+            raise ValueError("query must be at most 1000 characters")
+        return stripped
+
+
 class GeneralChatRequest(BaseModel):
-    query: str
-    model: str
-    history: List[Dict[str, str]]
+    query: str = Field(..., min_length=1, max_length=4000)
+    model: str = Field(..., min_length=1, max_length=128)
+    history: List[Dict[str, str]] = Field(default_factory=list, max_length=20)
     user_id: int
+
+    @field_validator("query")
+    @classmethod
+    def validate_chat_query_not_blank(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("query must not be empty")
+        if len(stripped) > 4000:
+            raise ValueError("query must be at most 4000 characters")
+        return stripped
+
+
+def validate_required_env() -> str:
+    """Verify INTERNAL_API_KEY is configured before accepting requests."""
+    key = os.getenv("INTERNAL_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError(
+            "INTERNAL_API_KEY environment variable must be set to start Synapse API."
+        )
+    return key
+
+
+def get_allowed_chat_models() -> set[str]:
+    raw = os.getenv("ALLOWED_CHAT_MODELS", "llama3.1:8b")
+    return {m.strip() for m in raw.split(",") if m.strip()}
+
+
+async def verify_internal_key(
+    x_internal_key: Optional[str] = Header(default=None, alias="X-Internal-Key")
+) -> str:
+    """Require X-Internal-Key header matching INTERNAL_API_KEY."""
+    expected = os.getenv("INTERNAL_API_KEY", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=500,
+            detail="Server misconfigured: INTERNAL_API_KEY is not set",
+        )
+    if not x_internal_key or not secrets.compare_digest(x_internal_key, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing X-Internal-Key",
+        )
+    return x_internal_key
 
 logging.basicConfig(
     level=logging.INFO,
@@ -96,6 +152,9 @@ async def initialize_system():
 
 @app.on_event("startup")
 async def startup_event():
+    load_dotenv()
+    validate_required_env()
+
     # Start initialization in the background
     asyncio.create_task(initialize_system())
     
@@ -104,10 +163,11 @@ async def startup_event():
         asyncio.create_task(start_metrics_server(9090))
         logger.info("Prometheus metrics server task started on port 9090")
 
-    import subprocess
-    subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    await asyncio.sleep(5)  # Wait for server to be ready
-    logger.info("Ollama server started in background")
+    if shutil.which("ollama") and os.getenv("START_OLLAMA", "true").lower() == "true":
+        import subprocess
+        subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        await asyncio.sleep(5)  # Wait for server to be ready
+        logger.info("Ollama server started in background")
     
 
 @app.get("/health")
@@ -119,7 +179,11 @@ async def health():
     }
 
 @app.post("/research")
-async def start_research(request: ResearchRequest, background_tasks: BackgroundTasks):
+async def start_research(
+    request: ResearchRequest,
+    background_tasks: BackgroundTasks,
+    _: str = Depends(verify_internal_key),
+):
     if not state["orchestrator"]:
         raise HTTPException(status_code=503, detail="System initializing, please wait...")
     
@@ -133,9 +197,18 @@ async def start_research(request: ResearchRequest, background_tasks: BackgroundT
     }
 
 @app.post("/general_chat")
-async def general_chat(request: GeneralChatRequest):
+async def general_chat(
+    request: GeneralChatRequest,
+    _: str = Depends(verify_internal_key),
+):
+    allowed_models = get_allowed_chat_models()
+    if request.model not in allowed_models:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Model '{request.model}' is not in ALLOWED_CHAT_MODELS.",
+        )
+
     from fastapi.responses import StreamingResponse
-    import json
     from ollama import AsyncClient
     
     messages = []
@@ -169,5 +242,7 @@ async def general_chat(request: GeneralChatRequest):
 
 if __name__ == "__main__":
     import uvicorn
+    load_dotenv()
+    validate_required_env()
     # Use 0.0.0.0 for Docker networking
     uvicorn.run(app, host="0.0.0.0", port=8000)

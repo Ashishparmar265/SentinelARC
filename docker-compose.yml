@@ -81,6 +81,8 @@ services:
       - PRIMARY_TOOLING_URL=http://primary-tooling-server:8001
       - FILESYSTEM_URL=http://filesystem-server:8002
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-llama3.1:8b}
       - PYTHONPATH=/app
       - LOG_LEVEL=INFO
     depends_on:
@@ -110,6 +112,8 @@ services:
     environment:
       - SYNAPSE_API_URL=http://synapse-agents:8000
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY}
+      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-llama3.1:8b}
     ports:
       - "8501:8501"
     volumes:

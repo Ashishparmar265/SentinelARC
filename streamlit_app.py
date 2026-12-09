@@ -128,11 +128,21 @@ def show_login_page():
                         db.close()
 
 
+def _internal_api_headers() -> Dict[str, str]:
+    api_key = os.getenv("INTERNAL_API_KEY", "").strip()
+    return {"X-Internal-Key": api_key} if api_key else {}
+
+
 def trigger_research(query: str, user_id: int) -> dict:
     """Call the FastAPI /research endpoint."""
     task_id = f"task_{user_id}_{int(time.time())}"
     payload = {"query": query, "user_id": user_id, "task_id": task_id}
-    resp = requests.post(f"{API_URL}/research", json=payload, timeout=(5, None))
+    resp = requests.post(
+        f"{API_URL}/research",
+        json=payload,
+        headers=_internal_api_headers(),
+        timeout=(5, None),
+    )
     resp.raise_for_status()
     return resp.json()
 
@@ -145,7 +155,13 @@ def trigger_general_ai(query: str, model: str, chat_history: list, user_id: int)
         "history": chat_history,
         "user_id": user_id
     }
-    with requests.post(f"{API_URL}/general_chat", json=payload, stream=True, timeout=(10, None)) as resp:
+    with requests.post(
+        f"{API_URL}/general_chat",
+        json=payload,
+        headers=_internal_api_headers(),
+        stream=True,
+        timeout=(10, None),
+    ) as resp:
         resp.raise_for_status()
         for chunk in resp.iter_content(chunk_size=None, decode_unicode=True):
             if chunk:
@@ -678,9 +694,14 @@ def main():
                 st.rerun()
 
             if st.session_state.get("mode") == "General AI":
+                allowed_models = [
+                    m.strip()
+                    for m in os.getenv("ALLOWED_CHAT_MODELS", "llama3.1:8b").split(",")
+                    if m.strip()
+                ] or ["llama3.1:8b"]
                 st.session_state["ai_model"] = st.selectbox(
                     "**Model Selection**",
-                    ["llama3.1:8b", "mistral", "qwen2.5-coder"]
+                    allowed_models
                 )
             else:
                 st.caption("⚡ Swarm Pipeline: HyDE ➔ Multi-Source ➔ FactChecker ➔ Synthesis")
