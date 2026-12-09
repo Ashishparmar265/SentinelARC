@@ -516,6 +516,38 @@ def delete_report(report_id: int, file_path: str, user_id: int):
                 pass
 
 
+def _backfill_reports_from_disk(user_id: int, reports_dir: Path = REPORTS_DIR) -> int:
+    """Scan on-disk report files for user_id and register any missing from DB using .meta.json sidecar."""
+    if not user_id:
+        return 0
+    user_dir = reports_dir / str(user_id)
+    if not user_dir.exists():
+        return 0
+    db = SessionLocal()
+    added = 0
+    try:
+        existing_paths = {r.file_path for r in db.query(Report).filter(Report.user_id == user_id).all()}
+        for f in user_dir.glob("research_report_*.md"):
+            fp = str(f)
+            if fp in existing_paths:
+                continue
+            query_val = "(unknown query)"
+            meta_file = f.with_suffix(".meta.json")
+            if meta_file.exists():
+                try:
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict) and isinstance(meta.get("query"), str) and meta["query"].strip():
+                        query_val = meta["query"].strip()
+                except Exception:
+                    pass
+            db.add(Report(user_id=user_id, file_path=fp, query=query_val))
+            added += 1
+        db.commit()
+    finally:
+        db.close()
+    return added
+
+
 def main():
     st.set_page_config(
         page_title="SentinelARC — Academic Swarm Dashboard",
@@ -740,26 +772,8 @@ def main():
         st.session_state["poll_count"] = 0
 
     # ── Database Helpers ────────────────────────────────────────────────
-    def _backfill_reports_from_disk(active_query="(Recovered — query unknown)"):
-        """Scan on-disk report files and register any that are not yet in the DB."""
-        user_dir = REPORTS_DIR / str(user_id)
-        if not user_dir.exists():
-            return
-        db = SessionLocal()
-        existing_paths = {r.file_path for r in db.query(Report).filter(Report.user_id == user_id).all()}
-        
-        for f in user_dir.glob("research_report_*.md"):
-            fp = str(f)
-            if fp not in existing_paths:
-                new_r = Report(user_id=user_id, file_path=fp, query=active_query)
-                db.add(new_r)
-        db.commit()
-        db.close()
-
-    if st.session_state.get("is_researching"):
-        _backfill_reports_from_disk(st.session_state.get("last_query", "(Recovered — query unknown)"))
-    elif not st.session_state.get("_backfilled"):
-        _backfill_reports_from_disk()
+    if st.session_state.get("is_researching") or not st.session_state.get("_backfilled"):
+        _backfill_reports_from_disk(user_id)
         st.session_state["_backfilled"] = True
 
     def _load_all_reports():
