@@ -315,7 +315,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
         
         # Penalize overall confidence if scientific consensus is contested
         if avg_confidence is not None and consensus_status == "CONTESTED / SCIENTIFIC DEBATE":
-            avg_confidence = max(0.60, avg_confidence - 0.08)
+            avg_confidence = max(0.0, avg_confidence - 0.08)
 
         overall_confidence = round(avg_confidence, 2) if avg_confidence is not None else None
 
