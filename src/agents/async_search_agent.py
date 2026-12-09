@@ -339,10 +339,10 @@ class AsyncSearchAgent(AsyncBaseAgent):
                     "Example: [0, 2, 4]\n\n"
                     f"{paper_snippets}"
                 )
-                from groq import Groq
-                client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+                from groq import AsyncGroq
+                client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
                 groq_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
-                rerank_res = client.chat.completions.create(
+                rerank_res = await client.chat.completions.create(
                     model=groq_model,
                     messages=[{"role": "user", "content": rerank_prompt}],
                     temperature=0.0,
@@ -378,8 +378,8 @@ class AsyncSearchAgent(AsyncBaseAgent):
         expanded_query = query
         hyde_keywords = []
         try:
-            from groq import Groq
-            client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+            from groq import AsyncGroq
+            client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
             groq_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
 
             system_prompt = (
@@ -393,7 +393,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
             if strategy == "broaden_perspectives":
                 system_prompt += " Capture alternative hypotheses, counter-arguments, and edge cases."
 
-            response = client.chat.completions.create(
+            response = await client.chat.completions.create(
                 model=groq_model,
                 messages=[
                     {"role": "system", "content": system_prompt},

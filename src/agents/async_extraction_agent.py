@@ -30,6 +30,8 @@ from ..protocols.acp_schema import (
 
 logger = logging.getLogger(__name__)
 
+MAX_PDF_BYTES = int(os.getenv("MAX_PDF_BYTES", 20 * 1024 * 1024))
+
 # Known paywalled / academic publisher domains where full text is gated behind logins
 PAYWALLED_DOMAINS = [
     "sciencedirect.com",
@@ -474,26 +476,66 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
 
         return clean_text, sections, benchmarks
 
+    def _download_pdf_bytes_sync(self, pdf_url: str, max_bytes: int) -> Optional[bytes]:
+        """Stream-download PDF bytes synchronously, aborting if size exceeds max_bytes."""
+        headers = {"User-Agent": "SentinelARC/2.0 Academic Extractor"}
+        with requests.get(pdf_url, headers=headers, timeout=12, stream=True) as resp:
+            if resp.status_code != 200:
+                return None
+
+            content_length = resp.headers.get("Content-Length")
+            if content_length is not None:
+                try:
+                    if int(content_length) > max_bytes:
+                        logger.warning(
+                            f"[{self.agent_id}] Aborting PDF download ({content_length} bytes > {max_bytes}): {pdf_url}"
+                        )
+                        return None
+                except (TypeError, ValueError):
+                    pass
+
+            chunks: List[bytes] = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    logger.warning(
+                        f"[{self.agent_id}] Aborting PDF stream after exceeding {max_bytes} bytes: {pdf_url}"
+                    )
+                    return None
+                chunks.append(chunk)
+
+            raw = b"".join(chunks)
+            return raw if len(raw) > 1000 else None
+
+    def _extract_pdf_text_sync(self, pdf_bytes: bytes) -> Optional[str]:
+        """Parse PDF bytes via PyPDF2 on a worker thread."""
+        import PyPDF2
+
+        reader = PyPDF2.PdfReader(io.BytesIO(pdf_bytes))
+        extracted_pages = []
+        max_pages = min(12, len(reader.pages))
+        for i in range(max_pages):
+            txt = reader.pages[i].extract_text()
+            if txt:
+                extracted_pages.append(txt)
+        content = "\n".join(extracted_pages)
+        if len(content.strip()) > 200:
+            return content
+        return None
+
     async def _fetch_pdf_text_async(self, pdf_url: str) -> Optional[str]:
-        """Fetch and extract text from an open PDF asynchronously using PyPDF2."""
+        """Fetch (capped at MAX_PDF_BYTES) and parse PDF text without blocking the event loop."""
         try:
-            import PyPDF2
-            headers = {"User-Agent": "SentinelARC/2.0 Academic Extractor"}
-            resp = await asyncio.to_thread(requests.get, pdf_url, headers=headers, timeout=12)
-            if resp.status_code == 200 and len(resp.content) > 1000:
-                pdf_file = io.BytesIO(resp.content)
-                reader = PyPDF2.PdfReader(pdf_file)
-                extracted_pages = []
-                # Extract first 12 pages maximum to balance detail and performance
-                max_pages = min(12, len(reader.pages))
-                for i in range(max_pages):
-                    txt = reader.pages[i].extract_text()
-                    if txt:
-                        extracted_pages.append(txt)
-                content = "\n".join(extracted_pages)
-                if len(content.strip()) > 200:
-                    logger.info(f"[{self.agent_id}] Extracted {len(content)} chars from PDF: {pdf_url}")
-                    return content
+            pdf_bytes = await asyncio.to_thread(self._download_pdf_bytes_sync, pdf_url, MAX_PDF_BYTES)
+            if not pdf_bytes:
+                return None
+            content = await asyncio.to_thread(self._extract_pdf_text_sync, pdf_bytes)
+            if content:
+                logger.info(f"[{self.agent_id}] Extracted {len(content)} chars from PDF: {pdf_url}")
+                return content
         except Exception as e:
             logger.debug(f"[{self.agent_id}] PDF extraction error on {pdf_url}: {e}")
         return None

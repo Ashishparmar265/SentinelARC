@@ -507,8 +507,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
 
         groq_api_key = os.getenv("GROQ_API_KEY")
         if groq_api_key:
-            from groq import Groq
-            client = Groq(api_key=groq_api_key)
+            from groq import AsyncGroq
+            client = AsyncGroq(api_key=groq_api_key)
             models_to_try = [
                 os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"),
                 "openai/gpt-oss-20b"
@@ -529,7 +529,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
 
             for model_name in models_to_try:
                 try:
-                    response = client.chat.completions.create(
+                    response = await client.chat.completions.create(
                         model=model_name,
                         messages=[
                             {"role": "system", "content": "You are a precise, objective scientific NLI fact-checker."},
