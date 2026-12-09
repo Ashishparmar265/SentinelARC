@@ -5,14 +5,15 @@ import json
 import time
 from io import BytesIO
 from typing import Dict, List, Optional, Any
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import quote
+import uuid
 
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
-from src.database import SessionLocal, User, Report, init_db
+from src.database import SessionLocal, User, Report, Workflow, init_db
 from src.auth_utils import authenticate_user, extract_client_ip, register_user
 from src.session_utils import (
     create_session,
@@ -28,6 +29,108 @@ init_db()
 API_URL = os.getenv("SYNAPSE_API_URL", "http://localhost:8000")
 REPORTS_DIR = Path("output/reports")
 SESSION_COOKIE_NAME = "sentinelarc_session"
+
+STAGE_ORDER = ["search", "extraction", "fact_check", "synthesis", "save"]
+STAGE_LABELS = {
+    "search": "Semantic Query Expansion & Multi-Source Search",
+    "extraction": "Document Stream Extraction & Paywall Bypass",
+    "fact_check": "Cross-Verification & Fact-Checking with DOIs",
+    "synthesis": "Literature Synthesis",
+    "save": "Atomic Persistence & Report Export",
+    "completed": "Completed",
+}
+TERMINAL_STATUSES = {"completed", "failed", "timed_out", "cancelled"}
+
+
+def compute_stepper_state(stage: Optional[str], status: Optional[str]) -> Dict[str, Any]:
+    """Compute stepper CSS classes and polling state from persisted workflow stage and status."""
+    norm_status = (status or "in_progress").lower()
+    norm_stage = (stage or "search").lower()
+    is_terminal = norm_status in TERMINAL_STATUSES
+
+    if norm_stage == "completed" or norm_status == "completed":
+        return {
+            "active_index": len(STAGE_ORDER) - 1,
+            "step_classes": ["step-done"] * len(STAGE_ORDER),
+            "stage_label": STAGE_LABELS["completed"],
+            "is_terminal": True,
+            "should_poll": False,
+        }
+
+    try:
+        idx = STAGE_ORDER.index(norm_stage)
+    except ValueError:
+        idx = 0
+
+    step_classes = []
+    for i in range(len(STAGE_ORDER)):
+        if i < idx:
+            step_classes.append("step-done")
+        elif i == idx:
+            step_classes.append("step-active" if norm_status == "in_progress" else "step-pending")
+        else:
+            step_classes.append("step-pending")
+
+    return {
+        "active_index": idx,
+        "step_classes": step_classes,
+        "stage_label": STAGE_LABELS.get(norm_stage, norm_stage.title()),
+        "is_terminal": is_terminal,
+        "should_poll": norm_status == "in_progress",
+    }
+
+
+def get_workflow_progress(user_id: int, task_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Fetch persisted workflow stage, status, and error scoped to user_id."""
+    if not user_id:
+        return None
+    db = SessionLocal()
+    try:
+        q = db.query(Workflow).filter(Workflow.user_id == user_id)
+        if task_id:
+            q = q.filter(Workflow.task_id == task_id)
+        else:
+            q = q.order_by(Workflow.created_at.desc())
+        row = q.first()
+        if not row:
+            return None
+        return {
+            "task_id": row.task_id,
+            "user_id": row.user_id,
+            "query": row.query,
+            "status": row.status,
+            "stage": row.stage,
+            "error": row.error,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+    finally:
+        db.close()
+
+
+def get_active_in_progress_workflow(user_id: int) -> Optional[Dict[str, Any]]:
+    """Return the latest in_progress workflow for user_id, if any."""
+    if not user_id:
+        return None
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(Workflow)
+            .filter(Workflow.user_id == user_id, Workflow.status == "in_progress")
+            .order_by(Workflow.created_at.desc())
+            .first()
+        )
+        if not row:
+            return None
+        return {
+            "task_id": row.task_id,
+            "status": row.status,
+            "stage": row.stage,
+            "error": row.error,
+            "created_at": row.created_at,
+        }
+    finally:
+        db.close()
 
 
 def get_session_cookie() -> Optional[str]:
@@ -183,7 +286,7 @@ def _internal_api_headers() -> Dict[str, str]:
 
 def trigger_research(query: str, user_id: int) -> dict:
     """Call the FastAPI /research endpoint."""
-    task_id = f"task_{user_id}_{int(time.time())}"
+    task_id = f"task_{user_id}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     payload = {"query": query, "user_id": user_id, "task_id": task_id}
     resp = requests.post(
         f"{API_URL}/research",
@@ -773,18 +876,12 @@ def main():
     if "shown_reports" not in st.session_state:
         st.session_state["shown_reports"] = {item.get("path") for item in st.session_state["chat_history"] if item.get("path")}
 
-    # Check for active task flag
-    task_file = f"output/active_task_{user_id}.flag"
-    if not st.session_state.get("is_researching") and os.path.exists(task_file):
-        task_time = os.path.getmtime(task_file)
-        search_is_done = any(os.path.exists(fpath) and os.path.getmtime(fpath) > task_time for _, _, fpath, _ in all_reports)
-        if search_is_done:
-            try:
-                os.remove(task_file)
-            except OSError:
-                pass
-        else:
+    # Check for active in_progress workflow in DB
+    if not st.session_state.get("is_researching"):
+        active_wf = get_active_in_progress_workflow(user_id)
+        if active_wf:
             st.session_state["is_researching"] = True
+            st.session_state["active_task_id"] = active_wf["task_id"]
             st.session_state["poll_count"] = 0
 
     # Detect newly saved reports
@@ -796,16 +893,22 @@ def main():
             st.session_state["shown_reports"].add(fpath)
             new_report_found = True
             if st.session_state.get("is_researching"):
-                st.session_state["is_researching"] = False
-                if os.path.exists(task_file):
-                    try:
-                        os.remove(task_file)
-                    except OSError:
-                        pass
-                st.toast("🎉 Research complete! Synthesized report loaded below.")
+                wf = get_workflow_progress(user_id, st.session_state.get("active_task_id"))
+                if not wf or wf["status"] in TERMINAL_STATUSES:
+                    st.session_state["is_researching"] = False
+                    st.session_state["active_task_id"] = None
+                    if wf and wf["status"] in ("failed", "timed_out"):
+                        st.session_state["last_workflow_error"] = (
+                            f"Research {wf['status'].replace('_', ' ')}: {wf.get('error') or 'Unknown error'}"
+                        )
+                    else:
+                        st.toast("🎉 Research complete! Synthesized report loaded below.")
 
     if new_report_found:
         st.rerun()
+
+    if st.session_state.get("last_workflow_error"):
+        st.error(st.session_state["last_workflow_error"])
 
     # ── TOP SEARCH INPUT ───────────────────────────────────────────────
     initial_text = st.session_state.pop("pending_query", "")
@@ -833,10 +936,10 @@ def main():
             st.rerun()
         else:
             try:
-                trigger_research(prompt, user_id)
+                st.session_state.pop("last_workflow_error", None)
+                resp_data = trigger_research(prompt, user_id)
                 st.session_state["is_researching"] = True
-                with open(f"output/active_task_{user_id}.flag", "w") as f:
-                    f.write(prompt)
+                st.session_state["active_task_id"] = resp_data.get("task_id")
                 st.toast("🚀 Swarm activated! Gathering and synthesizing sources...")
                 st.rerun()
             except Exception as e:
@@ -844,78 +947,69 @@ def main():
 
     # ── LIVE SWARM STEPPER (When active) ────────────────────────────────
     if st.session_state.get("is_researching"):
-        poll_count = st.session_state.get("poll_count", 0)
-        elapsed = poll_count * 2
+        wf = get_workflow_progress(user_id, st.session_state.get("active_task_id"))
+        wf_stage = wf["stage"] if wf else "search"
+        wf_status = wf["status"] if wf else "in_progress"
+        stepper = compute_stepper_state(wf_stage, wf_status)
 
-        # Compute active stage
-        if elapsed < 6:
-            curr_stage = 0
-            stage_name = "Semantic Query Expansion (HyDE via Groq)"
-        elif elapsed < 16:
-            curr_stage = 1
-            stage_name = "Parallel Multi-Source Retrieval (arXiv, PubMed, OpenAlex)"
-        elif elapsed < 28:
-            curr_stage = 2
-            stage_name = "Document Stream Extraction & Paywall Bypass"
-        elif elapsed < 40:
-            curr_stage = 3
-            stage_name = "Cross-Verification & Fact-Checking with DOIs"
-        else:
-            curr_stage = 4
-            stage_name = "Synthesis & Atomic Persistence"
-
-        step_classes = []
-        for i in range(5):
-            if i < curr_stage:
-                step_classes.append("step-done")
-            elif i == curr_stage:
-                step_classes.append("step-active")
-            else:
-                step_classes.append("step-pending")
-
-        st.markdown(
-            f"""
-            <div class="stepper-box">
-              <div class="stepper-header">
-                <div>
-                  <span class="stepper-title">🔄 Active Research Swarm: {stage_name}</span>
-                </div>
-                <div>
-                  <span style="font-size: 12px; color: #94a3b8; background: rgba(255,255,255,0.1); padding: 4px 10px; border-radius: 6px;">
-                    ⏱ Elapsed: {elapsed}s
-                  </span>
-                </div>
-              </div>
-              <div class="stepper-steps">
-                <div class="step-pill {step_classes[0]}">1. HyDE Query</div>
-                <div class="step-pill {step_classes[1]}">2. Multi-Source</div>
-                <div class="step-pill {step_classes[2]}">3. PDF Parsing</div>
-                <div class="step-pill {step_classes[3]}">4. Fact-Check</div>
-                <div class="step-pill {step_classes[4]}">5. Synthesis</div>
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-
-        col_spin, col_stop = st.columns([0.85, 0.15])
-        with col_stop:
-            if st.button("🛑 Stop Search", key="stop_search_btn", use_container_width=True):
-                st.session_state["is_researching"] = False
-                import glob
-                for f in glob.glob(f"output/active_task_{user_id}.flag"):
-                    try:
-                        os.remove(f)
-                    except OSError:
-                        pass
-                st.rerun()
-
-        time.sleep(2)
-        st.session_state["poll_count"] = poll_count + 1
-        if st.session_state["poll_count"] > 900:
+        if stepper["is_terminal"]:
             st.session_state["is_researching"] = False
-            st.error("Request timed out after 30 minutes.")
-        st.rerun()
+            st.session_state["active_task_id"] = None
+            if wf_status in ("failed", "timed_out"):
+                err_msg = f"Research {wf_status.replace('_', ' ')}: {wf.get('error') or 'Unknown error'}"
+                st.session_state["last_workflow_error"] = err_msg
+                st.error(err_msg)
+            elif wf_status == "cancelled":
+                st.warning("Research workflow cancelled.")
+            else:
+                st.toast("🎉 Research complete!")
+        else:
+            created_at = wf.get("created_at") if wf else None
+            if created_at is not None:
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=timezone.utc)
+                elapsed = max(0, int((datetime.now(timezone.utc) - created_at).total_seconds()))
+            else:
+                poll_count = st.session_state.get("poll_count", 0)
+                elapsed = poll_count * 2
+                st.session_state["poll_count"] = poll_count + 1
+
+            step_classes = stepper["step_classes"]
+            stage_name = stepper["stage_label"]
+
+            st.markdown(
+                f"""
+                <div class="stepper-box">
+                  <div class="stepper-header">
+                    <div>
+                      <span class="stepper-title">🔄 Active Research Swarm: {stage_name}</span>
+                    </div>
+                    <div>
+                      <span style="font-size: 12px; color: #94a3b8; background: rgba(255,255,255,0.1); padding: 4px 10px; border-radius: 6px;">
+                        ⏱ Elapsed: {elapsed}s
+                      </span>
+                    </div>
+                  </div>
+                  <div class="stepper-steps">
+                    <div class="step-pill {step_classes[0]}">1. Search</div>
+                    <div class="step-pill {step_classes[1]}">2. Extraction</div>
+                    <div class="step-pill {step_classes[2]}">3. Fact-Check</div>
+                    <div class="step-pill {step_classes[3]}">4. Synthesis</div>
+                    <div class="step-pill {step_classes[4]}">5. Save</div>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+
+            col_spin, col_stop = st.columns([0.85, 0.15])
+            with col_stop:
+                if st.button("🛑 Stop Search", key="stop_search_btn", use_container_width=True):
+                    st.session_state["is_researching"] = False
+                    st.rerun()
+
+            time.sleep(2)
+            st.rerun()
 
     # ── CHAT & REPORT STREAM ───────────────────────────────────────────
     for idx, item in enumerate(st.session_state["chat_history"]):
