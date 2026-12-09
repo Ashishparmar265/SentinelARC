@@ -22,7 +22,7 @@ from typing import Dict, List, Any, Optional, Tuple
 import requests
 
 from .async_base_agent import AsyncBaseAgent, MCPClientMixin
-from ..database import get_sqlite_path
+from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
     DataSubmitPayload, LogBroadcastPayload
@@ -71,11 +71,14 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
         logger.info(f"[{self.agent_id}] Async Extraction Agent initialized (IMRAD + Unpaywall + CORE + DocCache)")
 
     def _init_document_cache(self):
-        """Initialize SQLite document cache table."""
+        """Initialize SQLite document cache table (replacing legacy incompatible schema if needed)."""
         try:
             target_db = get_sqlite_path()
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()
+            cols = {row[1] for row in cursor.execute("PRAGMA table_info(document_cache)").fetchall()}
+            if cols and ("doc_hash" not in cols or "created_at" not in cols):
+                cursor.execute("DROP TABLE document_cache")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS document_cache (
                     doc_hash TEXT PRIMARY KEY,
@@ -95,7 +98,7 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
             logger.debug(f"[{self.agent_id}] Document cache init notice: {e}")
 
     def _check_doc_cache(self, key: str) -> Optional[Dict[str, Any]]:
-        """Look up extracted content in SQLite cache."""
+        """Look up extracted content in SQLite cache enforcing TTL and non-empty content."""
         if not key:
             return None
         try:
@@ -104,32 +107,42 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT url, title, content, word_count, sections_json, benchmarks_json, method FROM document_cache WHERE doc_hash = ?",
+                "SELECT url, title, content, word_count, sections_json, benchmarks_json, method, created_at FROM document_cache WHERE doc_hash = ?",
                 (doc_hash,)
             )
             row = cursor.fetchone()
-            conn.close()
             if row:
-                url, title, content, word_count, sections_json, benchmarks_json, method = row
-                logger.info(f"[{self.agent_id}] ⚡ DocCache HIT for '{title[:35]}' ({word_count} words).")
-                return {
-                    "url": url,
-                    "title": title,
-                    "content": content,
-                    "word_count": word_count,
-                    "sections": json.loads(sections_json) if sections_json else {},
-                    "numerical_benchmarks": json.loads(benchmarks_json) if benchmarks_json else [],
-                    "extraction_successful": True,
-                    "used_fallback": False,
-                    "method": f"{method}_cached"
-                }
+                url, title, content, word_count, sections_json, benchmarks_json, method, created_at = row
+                ttl_hours = get_cache_ttl_hours("DOC_CACHE_TTL_HOURS", 24.0)
+                if content and method != "abstract_fallback" and is_cache_fresh(created_at, ttl_hours):
+                    conn.close()
+                    logger.info(f"[{self.agent_id}] ⚡ DocCache HIT for '{title[:35]}' ({word_count} words).")
+                    return {
+                        "url": url,
+                        "title": title,
+                        "content": content,
+                        "word_count": word_count,
+                        "sections": json.loads(sections_json) if sections_json else {},
+                        "numerical_benchmarks": json.loads(benchmarks_json) if benchmarks_json else [],
+                        "extraction_successful": True,
+                        "used_fallback": False,
+                        "method": f"{method}_cached"
+                    }
+                cursor.execute("DELETE FROM document_cache WHERE doc_hash = ?", (doc_hash,))
+                conn.commit()
+            conn.close()
         except Exception as e:
             logger.debug(f"[{self.agent_id}] DocCache lookup notice: {e}")
         return None
 
     def _save_doc_cache(self, key: str, doc_data: Dict[str, Any]):
-        """Persist extracted content to SQLite document cache."""
-        if not key or not doc_data.get("content"):
+        """Persist non-fallback, non-empty extracted content to SQLite document cache."""
+        if (
+            not key
+            or not doc_data.get("content")
+            or doc_data.get("used_fallback")
+            or not doc_data.get("extraction_successful", True)
+        ):
             return
         try:
             target_db = get_sqlite_path()
@@ -139,7 +152,7 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
             cursor.execute("""
                 INSERT OR REPLACE INTO document_cache 
                 (doc_hash, url, title, content, word_count, sections_json, benchmarks_json, method, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 doc_hash,
                 doc_data.get("url", ""),
@@ -148,7 +161,8 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
                 doc_data.get("word_count", 0),
                 json.dumps(doc_data.get("sections", {})),
                 json.dumps(doc_data.get("numerical_benchmarks", [])),
-                doc_data.get("method", "extracted")
+                doc_data.get("method", "extracted"),
+                utc_timestamp_str(),
             ))
             conn.commit()
             conn.close()

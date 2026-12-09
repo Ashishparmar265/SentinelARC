@@ -26,7 +26,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 
 from .async_base_agent import AsyncBaseAgent
-from ..database import get_sqlite_path
+from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload,
     DataSubmitPayload
@@ -85,7 +85,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
             logger.debug(f"[{self.agent_id}] Search cache init notice: {e}")
 
     def _check_cache(self, query: str) -> Optional[List[Dict[str, Any]]]:
-        """Check if identical query was executed within 24 hours."""
+        """Check if identical non-empty query result exists within configured TTL."""
         try:
             target_db = get_sqlite_path()
             q_hash = hashlib.sha256(query.strip().lower().encode()).hexdigest()
@@ -96,26 +96,36 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 (q_hash,)
             )
             row = cursor.fetchone()
-            conn.close()
             if row:
                 results_json, created_at = row
-                papers = json.loads(results_json)
-                logger.info(f"[{self.agent_id}] ⚡ Cache HIT for query '{query[:40]}' ({len(papers)} papers cached).")
-                return papers
+                ttl_hours = get_cache_ttl_hours("SEARCH_CACHE_TTL_HOURS", 24.0)
+                papers = json.loads(results_json) if results_json else []
+                if papers and is_cache_fresh(created_at, ttl_hours):
+                    conn.close()
+                    logger.info(f"[{self.agent_id}] ⚡ Cache HIT for query '{query[:40]}' ({len(papers)} papers cached).")
+                    return papers
+                cursor.execute("DELETE FROM search_cache WHERE query_hash = ?", (q_hash,))
+                conn.commit()
+            conn.close()
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Cache lookup error: {e}")
         return None
 
-    def _save_cache(self, query: str, papers: List[Dict[str, Any]]):
-        """Save search candidates to SQLite cache for instant subsequent retrieval."""
+    def _save_cache(self, query: str, papers: List[Dict[str, Any]], degraded: bool = False):
+        """Save non-empty, non-degraded search candidates to SQLite cache."""
+        if not papers or degraded:
+            logger.debug(
+                f"[{self.agent_id}] Skipping search_cache save (empty={not papers}, degraded={degraded})."
+            )
+            return
         try:
             target_db = get_sqlite_path()
             q_hash = hashlib.sha256(query.strip().lower().encode()).hexdigest()
             conn = sqlite3.connect(target_db, timeout=5)
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT OR REPLACE INTO search_cache (query_hash, query, results_json, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
-                (q_hash, query.strip().lower(), json.dumps(papers))
+                "INSERT OR REPLACE INTO search_cache (query_hash, query, results_json, created_at) VALUES (?, ?, ?, ?)",
+                (q_hash, query.strip().lower(), json.dumps(papers), utc_timestamp_str())
             )
             conn.commit()
             conn.close()
@@ -203,31 +213,47 @@ class AsyncSearchAgent(AsyncBaseAgent):
         
         async def fetch_openalex_guarded():
             try:
-                return await asyncio.wait_for(self._fetch_openalex_async(expanded_query, limit=12, min_year=year_filter), timeout=4.5)
+                res = await asyncio.wait_for(
+                    self._fetch_openalex_async(expanded_query, limit=12, min_year=year_filter, raise_on_error=True),
+                    timeout=4.5,
+                )
+                return res, True
             except Exception as e:
                 logger.warning(f"[{self.agent_id}] OpenAlex timed out / failed: {e}")
-                return []
+                return [], False
 
         async def fetch_semantic_guarded():
             try:
-                return await asyncio.wait_for(self._fetch_semantic_scholar_async(expanded_query, limit=12, min_year=year_filter), timeout=4.5)
+                res = await asyncio.wait_for(
+                    self._fetch_semantic_scholar_async(expanded_query, limit=12, min_year=year_filter, raise_on_error=True),
+                    timeout=4.5,
+                )
+                return res, True
             except Exception as e:
                 logger.warning(f"[{self.agent_id}] Semantic Scholar timed out / failed: {e}")
-                return []
+                return [], False
 
         async def fetch_arxiv_guarded():
             try:
-                return await asyncio.wait_for(asyncio.to_thread(self._fetch_arxiv_sync, expanded_query, limit=10, min_year=year_filter), timeout=4.5)
+                res = await asyncio.wait_for(
+                    asyncio.to_thread(self._fetch_arxiv_sync, expanded_query, limit=10, min_year=year_filter, raise_on_error=True),
+                    timeout=4.5,
+                )
+                return res, True
             except Exception as e:
                 logger.warning(f"[{self.agent_id}] arXiv timed out / failed: {e}")
-                return []
+                return [], False
 
         async def fetch_pubmed_guarded():
             try:
-                return await asyncio.wait_for(asyncio.to_thread(self._fetch_pubmed_sync, expanded_query, limit=6, min_year=year_filter), timeout=4.5)
+                res = await asyncio.wait_for(
+                    asyncio.to_thread(self._fetch_pubmed_sync, expanded_query, limit=6, min_year=year_filter, raise_on_error=True),
+                    timeout=4.5,
+                )
+                return res, True
             except Exception as e:
                 logger.warning(f"[{self.agent_id}] PubMed timed out / failed: {e}")
-                return []
+                return [], False
 
         results_tuple = await asyncio.gather(
             fetch_openalex_guarded(), 
@@ -239,8 +265,15 @@ class AsyncSearchAgent(AsyncBaseAgent):
 
         papers: List[Dict[str, Any]] = []
         seen_titles = set()
+        degraded = False
 
-        for res in results_tuple:
+        for item in results_tuple:
+            if isinstance(item, Exception):
+                degraded = True
+                continue
+            res, ok = item
+            if not ok:
+                degraded = True
             if isinstance(res, list):
                 for paper in res:
                     raw_title = paper.get("title", "").strip().lower()
@@ -334,8 +367,8 @@ class AsyncSearchAgent(AsyncBaseAgent):
         # Sort papers: Anchor papers first, then descending by citation velocity
         papers.sort(key=lambda x: (x.get("is_anchor", False), x.get("citation_velocity", 0)), reverse=True)
 
-        # Cache results for 24-hour instant memoization
-        self._save_cache(query, papers)
+        # Cache non-empty, non-degraded results for configured TTL
+        self._save_cache(query, papers, degraded=degraded)
 
         # Step 7: Format and submit structured results to Orchestrator
         await self._submit_results(papers, query, task_id)
@@ -393,7 +426,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
 
         return expanded_query, hyde_keywords
 
-    async def _fetch_openalex_async(self, search_query: str, limit: int = 12, min_year: Optional[int] = None) -> List[Dict[str, Any]]:
+    async def _fetch_openalex_async(self, search_query: str, limit: int = 12, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Fetch papers from OpenAlex (250M+ open catalog)."""
         clean_query = search_query.replace('"', '').replace(' AND ', ' ').replace(' OR ', ' ')
         url = "https://api.openalex.org/works"
@@ -405,37 +438,42 @@ class AsyncSearchAgent(AsyncBaseAgent):
 
         try:
             resp = await asyncio.to_thread(requests.get, url, params=params, headers=headers, timeout=4.0)
-            if resp.status_code == 200:
-                data = resp.json().get("results", [])
-                papers = []
-                for w in data:
-                    title = w.get("title") or "Untitled Paper"
-                    authorships = w.get("authorships", [])
-                    authors = [{"name": a.get("author", {}).get("display_name", "Unknown")} for a in authorships]
-                    year = w.get("publication_year") or "Unknown"
-                    abstract = reconstruct_openalex_abstract(w.get("abstract_inverted_index"))
-                    cites = w.get("cited_by_count", 0) or 0
-                    
-                    open_access = w.get("open_access", {})
-                    oa_url = open_access.get("oa_url")
-                    doi_url = w.get("doi")
-                    primary_url = oa_url or doi_url or w.get("id") or ""
+            if resp.status_code != 200:
+                if raise_on_error:
+                    raise RuntimeError(f"OpenAlex HTTP {resp.status_code}")
+                return []
+            data = resp.json().get("results", [])
+            papers = []
+            for w in data:
+                title = w.get("title") or "Untitled Paper"
+                authorships = w.get("authorships", [])
+                authors = [{"name": a.get("author", {}).get("display_name", "Unknown")} for a in authorships]
+                year = w.get("publication_year") or "Unknown"
+                abstract = reconstruct_openalex_abstract(w.get("abstract_inverted_index"))
+                cites = w.get("cited_by_count", 0) or 0
+                
+                open_access = w.get("open_access", {})
+                oa_url = open_access.get("oa_url")
+                doi_url = w.get("doi")
+                primary_url = oa_url or doi_url or w.get("id") or ""
 
-                    papers.append({
-                        "paperId": w.get("id"),
-                        "title": title,
-                        "authors": authors,
-                        "year": str(year),
-                        "abstract": abstract if abstract else "Abstract available via open catalog link.",
-                        "citationCount": cites,
-                        "url": primary_url,
-                        "doi": doi_url,
-                        "openAccessPdf": {"url": oa_url} if oa_url else {},
-                        "source": "OpenAlex"
-                    })
-                return papers
+                papers.append({
+                    "paperId": w.get("id"),
+                    "title": title,
+                    "authors": authors,
+                    "year": str(year),
+                    "abstract": abstract if abstract else "Abstract available via open catalog link.",
+                    "citationCount": cites,
+                    "url": primary_url,
+                    "doi": doi_url,
+                    "openAccessPdf": {"url": oa_url} if oa_url else {},
+                    "source": "OpenAlex"
+                })
+            return papers
         except Exception as e:
             logger.debug(f"[{self.agent_id}] OpenAlex query notice: {e}")
+            if raise_on_error:
+                raise
         return []
 
     async def _fetch_openalex_citations_async(self, openalex_id: str, limit: int = 2) -> List[Dict[str, Any]]:
@@ -467,7 +505,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
             logger.debug(f"[{self.agent_id}] Lineage citation fetch notice: {e}")
         return []
 
-    async def _fetch_semantic_scholar_async(self, search_query: str, limit: int = 12, min_year: Optional[int] = None) -> List[Dict[str, Any]]:
+    async def _fetch_semantic_scholar_async(self, search_query: str, limit: int = 12, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Fetch papers from Semantic Scholar with exponential retry."""
         url = "https://api.semanticscholar.org/graph/v1/paper/search"
         params = {"query": search_query, "limit": limit, "fields": "title,authors,year,abstract,venue,citationCount,openAccessPdf,url"}
@@ -481,59 +519,69 @@ class AsyncSearchAgent(AsyncBaseAgent):
 
         try:
             resp = await asyncio.to_thread(requests.get, url, params=params, headers=headers, timeout=4.0)
-            if resp.status_code == 200:
-                data = resp.json().get("data", [])
-                papers = []
-                for p in data:
-                    p["source"] = "Semantic Scholar"
-                    papers.append(p)
-                return papers
+            if resp.status_code != 200:
+                if raise_on_error:
+                    raise RuntimeError(f"Semantic Scholar HTTP {resp.status_code}")
+                return []
+            data = resp.json().get("data", [])
+            papers = []
+            for p in data:
+                p["source"] = "Semantic Scholar"
+                papers.append(p)
+            return papers
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Semantic Scholar notice: {e}")
+            if raise_on_error:
+                raise
         return []
 
-    def _fetch_arxiv_sync(self, search_query: str, limit: int = 10, min_year: Optional[int] = None) -> List[Dict[str, Any]]:
+    def _fetch_arxiv_sync(self, search_query: str, limit: int = 10, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Fetch preprints from arXiv."""
         try:
             safe_query = search_query.replace('"', '').replace(' AND ', ' ').replace(' OR ', ' ')
             params = {"search_query": "all:" + safe_query, "start": 0, "max_results": limit}
             response = requests.get("http://export.arxiv.org/api/query", params=params, timeout=4.0)
-            if response.status_code == 200:
-                ns = {'atom': 'http://www.w3.org/2005/Atom'}
-                root = ET.fromstring(response.content)
-                papers = []
-                for entry in root.findall('atom:entry', ns):
-                    t_el = entry.find('atom:title', ns)
-                    a_el = entry.find('atom:summary', ns)
-                    u_el = entry.find('atom:id', ns)
-                    p_el = entry.find('atom:published', ns)
-                    
-                    pub_year = p_el.text[:4] if p_el is not None else "Unknown"
-                    if min_year and pub_year.isdigit() and int(pub_year) < min_year:
-                        continue
+            if response.status_code != 200:
+                if raise_on_error:
+                    raise RuntimeError(f"arXiv HTTP {response.status_code}")
+                return []
+            ns = {'atom': 'http://www.w3.org/2005/Atom'}
+            root = ET.fromstring(response.content)
+            papers = []
+            for entry in root.findall('atom:entry', ns):
+                t_el = entry.find('atom:title', ns)
+                a_el = entry.find('atom:summary', ns)
+                u_el = entry.find('atom:id', ns)
+                p_el = entry.find('atom:published', ns)
+                
+                pub_year = p_el.text[:4] if p_el is not None else "Unknown"
+                if min_year and pub_year.isdigit() and int(pub_year) < min_year:
+                    continue
 
-                    pdf_link = ""
-                    for link in entry.findall('atom:link', ns):
-                        if link.attrib.get('title') == 'pdf':
-                            pdf_link = link.attrib.get('href', '')
-                            break
+                pdf_link = ""
+                for link in entry.findall('atom:link', ns):
+                    if link.attrib.get('title') == 'pdf':
+                        pdf_link = link.attrib.get('href', '')
+                        break
 
-                    papers.append({
-                        "title": t_el.text.strip().replace('\n', ' ') if t_el is not None else "Unknown Title",
-                        "authors": [{"name": author.find('atom:name', ns).text} for author in entry.findall('atom:author', ns)],
-                        "year": pub_year,
-                        "abstract": a_el.text.strip().replace('\n', ' ') if a_el is not None else "No abstract",
-                        "url": pdf_link or (u_el.text if u_el is not None else ""),
-                        "openAccessPdf": {"url": pdf_link} if pdf_link else {},
-                        "citationCount": 0,
-                        "source": "arXiv"
-                    })
-                return papers
+                papers.append({
+                    "title": t_el.text.strip().replace('\n', ' ') if t_el is not None else "Unknown Title",
+                    "authors": [{"name": author.find('atom:name', ns).text} for author in entry.findall('atom:author', ns)],
+                    "year": pub_year,
+                    "abstract": a_el.text.strip().replace('\n', ' ') if a_el is not None else "No abstract",
+                    "url": pdf_link or (u_el.text if u_el is not None else ""),
+                    "openAccessPdf": {"url": pdf_link} if pdf_link else {},
+                    "citationCount": 0,
+                    "source": "arXiv"
+                })
+            return papers
         except Exception as e:
             logger.debug(f"[{self.agent_id}] arXiv notice: {e}")
+            if raise_on_error:
+                raise
         return []
 
-    def _fetch_pubmed_sync(self, search_query: str, limit: int = 6, min_year: Optional[int] = None) -> List[Dict[str, Any]]:
+    def _fetch_pubmed_sync(self, search_query: str, limit: int = 6, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Fetch biomedical research from PubMed / NCBI."""
         try:
             safe_query = search_query.replace('"', '').replace(' AND ', ' ').replace(' OR ', ' ')
@@ -543,34 +591,42 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 params["mindate"] = f"{min_year}/01/01"
                 
             resp1 = requests.get(url, params=params, timeout=4.0)
-            if resp1.status_code == 200:
-                id_list = resp1.json().get("esearchresult", {}).get("idlist", [])
-                if not id_list:
-                    return []
-                
-                resp2 = requests.get(
-                    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi", 
-                    params={"db": "pubmed", "id": ",".join(id_list), "retmode": "json"}, 
-                    timeout=4.0
-                )
-                if resp2.status_code == 200:
-                    results = resp2.json().get("result", {})
-                    papers = []
-                    for p_id in id_list:
-                        p = results.get(p_id, {})
-                        title = p.get("title", "Unknown Title")
-                        papers.append({
-                            "title": title,
-                            "authors": [{"name": au.get("name", "Unknown")} for au in p.get("authors", [])],
-                            "year": p.get("pubdate", "")[:4],
-                            "abstract": f"Biomedical clinical abstract for: {title}",
-                            "url": f"https://pubmed.ncbi.nlm.nih.gov/{p_id}/",
-                            "citationCount": 0,
-                            "source": "PubMed"
-                        })
-                    return papers
+            if resp1.status_code != 200:
+                if raise_on_error:
+                    raise RuntimeError(f"PubMed esearch HTTP {resp1.status_code}")
+                return []
+            id_list = resp1.json().get("esearchresult", {}).get("idlist", [])
+            if not id_list:
+                return []
+            
+            resp2 = requests.get(
+                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi", 
+                params={"db": "pubmed", "id": ",".join(id_list), "retmode": "json"}, 
+                timeout=4.0
+            )
+            if resp2.status_code != 200:
+                if raise_on_error:
+                    raise RuntimeError(f"PubMed esummary HTTP {resp2.status_code}")
+                return []
+            results = resp2.json().get("result", {})
+            papers = []
+            for p_id in id_list:
+                p = results.get(p_id, {})
+                title = p.get("title", "Unknown Title")
+                papers.append({
+                    "title": title,
+                    "authors": [{"name": au.get("name", "Unknown")} for au in p.get("authors", [])],
+                    "year": p.get("pubdate", "")[:4],
+                    "abstract": f"Biomedical clinical abstract for: {title}",
+                    "url": f"https://pubmed.ncbi.nlm.nih.gov/{p_id}/",
+                    "citationCount": 0,
+                    "source": "PubMed"
+                })
+            return papers
         except Exception as e:
             logger.debug(f"[{self.agent_id}] PubMed notice: {e}")
+            if raise_on_error:
+                raise
         return []
 
     async def _fetch_crossref_doi_async(self, doi: str) -> Optional[Dict[str, Any]]:

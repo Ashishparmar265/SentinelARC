@@ -1,7 +1,8 @@
 import logging
 import os
 import sqlite3
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import Any, List, Optional
 
 try:
     import passlib.hash
@@ -14,6 +15,37 @@ from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from sqlalchemy.sql import func
 
 logger = logging.getLogger(__name__)
+
+
+def utc_timestamp_str() -> str:
+    """Return current UTC time as ISO-8601 string (respects freezegun in tests)."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def get_cache_ttl_hours(env_var: str, default: float = 24.0) -> float:
+    """Read cache TTL in hours from env var with safe numeric fallback."""
+    try:
+        return float(os.getenv(env_var, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def is_cache_fresh(ts_value: Any, ttl_hours: float) -> bool:
+    """Return True if SQLite timestamp is within ttl_hours of current UTC time."""
+    if not ts_value or ttl_hours <= 0:
+        return False
+    raw = str(ts_value).strip()
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    age_seconds = (datetime.now(timezone.utc) - parsed).total_seconds()
+    return 0 <= age_seconds <= ttl_hours * 3600.0
 
 
 def get_database_url() -> str:

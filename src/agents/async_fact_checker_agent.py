@@ -24,7 +24,7 @@ from typing import Dict, List, Tuple, Any, Optional
 import requests
 
 from .async_base_agent import AsyncBaseAgent, MCPClientMixin
-from ..database import get_sqlite_path
+from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
     DataSubmitPayload, LogBroadcastPayload, ValidationRequestPayload, ValidationResponsePayload
@@ -78,36 +78,42 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
             logger.warning(f"[{self.agent_id}] Could not initialize fact_check_cache table: {e}")
 
     def _check_fact_cache(self, claim_hash: str) -> Optional[Dict[str, Any]]:
-        """Look up existing verification in SQLite cache."""
+        """Look up existing verification in SQLite cache enforcing TTL."""
         try:
             with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning FROM fact_check_cache WHERE claim_hash = ?",
+                    "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at FROM fact_check_cache WHERE claim_hash = ?",
                     (claim_hash,)
                 )
                 row = cursor.fetchone()
                 if row:
-                    return {
-                        "nli_verdict": row[0],
-                        "nli_confidence": row[1],
-                        "numerical_match": bool(row[2]),
-                        "grounding_quote": row[3],
-                        "epistemic_score": row[4],
-                        "reasoning": row[5] + " (from local fact cache)"
-                    }
+                    ttl_hours = get_cache_ttl_hours("FACT_CACHE_TTL_HOURS", 24.0)
+                    if is_cache_fresh(row[6], ttl_hours) and row[0]:
+                        return {
+                            "nli_verdict": row[0],
+                            "nli_confidence": row[1],
+                            "numerical_match": bool(row[2]),
+                            "grounding_quote": row[3],
+                            "epistemic_score": row[4],
+                            "reasoning": (row[5] or "") + " (from local fact cache)"
+                        }
+                    conn.execute("DELETE FROM fact_check_cache WHERE claim_hash = ?", (claim_hash,))
+                    conn.commit()
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Cache lookup error: {e}")
         return None
 
     def _save_fact_cache(self, claim_hash: str, claim: str, premise: str, res: Dict[str, Any]):
-        """Save verified claim result to SQLite cache."""
+        """Save verified non-fallback claim result to SQLite cache."""
+        if not res or res.get("is_fallback") or not res.get("nli_verdict"):
+            return
         try:
             with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 conn.execute(
                     """INSERT OR REPLACE INTO fact_check_cache 
-                       (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         claim_hash,
                         claim[:300],
@@ -117,7 +123,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                         1 if res.get("numerical_match", True) else 0,
                         res.get("grounding_quote", ""),
                         res.get("epistemic_score", 0.8),
-                        res.get("reasoning", "")
+                        res.get("reasoning", ""),
+                        utc_timestamp_str(),
                     )
                 )
                 conn.commit()
@@ -585,7 +592,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                     logger.debug(f"[{self.agent_id}] NLI validation error with {model_name}: {e}")
                     continue
 
-        # Heuristic Deterministic Fallback if LLM is unavailable
+        # Heuristic Deterministic Fallback if LLM is unavailable (do NOT cache degraded heuristic results)
         overlap = self._compute_lexical_grounding(hypothesis, premise)
         verdict = "ENTAILMENT" if overlap > 0.45 else "NEUTRAL"
         res = {
@@ -593,9 +600,9 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
             "nli_confidence": 0.82 if verdict == "ENTAILMENT" else 0.55,
             "numerical_match": True,
             "grounding_quote": premise[:120] if verdict == "ENTAILMENT" else "",
-            "reasoning": "Heuristic textual overlap validation against indexed premise."
+            "reasoning": "Heuristic textual overlap validation against indexed premise.",
+            "is_fallback": True,
         }
-        self._save_fact_cache(cache_key, hypothesis, premise, res)
         return res
 
     def _verify_numerical_anchoring(
