@@ -65,6 +65,9 @@ jobs:
             cp output/sentinelarc.db "backups/legacy_output_sentinelarc_${TS}.db"
             ls -1t backups/legacy_output_sentinelarc_*.db 2>/dev/null | tail -n +11 | xargs -r rm -f
           fi
+          if [ ! -f data/sentinelarc.db ] && [ -f output/sentinelarc.db ]; then
+            mkdir -p data && cp output/sentinelarc.db data/sentinelarc.db
+          fi
           echo "📥 Pulling latest updates from GitHub..."
           git fetch origin main
           git reset --hard origin/main
