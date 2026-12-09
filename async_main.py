@@ -200,19 +200,31 @@ def check_workflow_limits(
     max_user_concurrent = _int_env("MAX_USER_CONCURRENT_WORKFLOWS", 1)
     max_user_hourly = _int_env("MAX_USER_WORKFLOWS_PER_HOUR", 10)
     max_global_concurrent = _int_env("MAX_CONCURRENT_WORKFLOWS", 3)
+    stale_minutes = _int_env("STALE_WORKFLOW_MINUTES", 15)
 
     now = datetime.now(timezone.utc)
     one_hour_ago = now - timedelta(hours=1)
+    stale_cutoff = now - timedelta(minutes=stale_minutes)
+
+    def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+        if dt is None:
+            return None
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
     active_by_id: Dict[str, int] = {}
     if isinstance(active_workflows, dict):
         for tid, wf in active_workflows.items():
             if wf.get("status") == "in_progress":
-                active_by_id[tid] = wf.get("user_id", 0)
+                ts = _as_utc(wf.get("updated_at") or wf.get("start_time"))
+                if ts is None or ts >= stale_cutoff:
+                    active_by_id[tid] = wf.get("user_id", 0)
 
     db = SessionLocal()
     try:
         for row in db.query(Workflow).filter(Workflow.status == "in_progress").all():
+            ts = _as_utc(row.updated_at or row.created_at)
+            if ts is not None and ts < stale_cutoff:
+                continue
             active_by_id[row.task_id] = row.user_id
 
         user_active = sum(1 for uid in active_by_id.values() if uid == user_id)

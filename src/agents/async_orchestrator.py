@@ -67,6 +67,34 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         
         logger.info(f"[{self.agent_id}] Async Orchestrator initialized (Lean Stateless State Machine)")
 
+    def recover_interrupted_workflows(self) -> int:
+        """Mark any orphaned in_progress workflows from prior runs as failed on startup."""
+        db = SessionLocal()
+        updated = 0
+        try:
+            now = _utcnow()
+            orphans = db.query(Workflow).filter(Workflow.status == "in_progress").all()
+            for row in orphans:
+                row.status = "failed"
+                row.error = "Interrupted by server restart"
+                row.updated_at = now
+                updated += 1
+            if updated:
+                db.commit()
+                logger.warning(
+                    f"[{self.agent_id}] Marked {updated} orphaned in_progress workflow(s) as failed after restart."
+                )
+        except Exception as e:
+            logger.warning(f"[{self.agent_id}] Failed to recover orphaned workflows on startup: {e}")
+        finally:
+            db.close()
+        return updated
+
+    async def start(self):
+        """Recover orphaned DB workflows from prior server restarts, then start agent."""
+        self.recover_interrupted_workflows()
+        await super().start()
+
     def _latest_workflow(self) -> Dict[str, Any]:
         """Return the most recently created workflow, or an empty template."""
         if self.active_workflows:
