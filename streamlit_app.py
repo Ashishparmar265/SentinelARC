@@ -279,6 +279,31 @@ def show_login_page():
                             st.error(msg)
 
 
+def cancel_workflow(user_id: int, task_id: Optional[str] = None) -> bool:
+    """Mark an active workflow as cancelled in the database (scoped to user_id)."""
+    if not user_id:
+        return False
+    db = SessionLocal()
+    try:
+        q = db.query(Workflow).filter(Workflow.user_id == user_id)
+        if task_id:
+            q = q.filter(Workflow.task_id == task_id)
+        else:
+            q = q.filter(Workflow.status == "in_progress").order_by(Workflow.created_at.desc())
+        row = q.first()
+        if not row:
+            return False
+        if row.status not in TERMINAL_STATUSES:
+            row.status = "cancelled"
+            row.stage = "cancelled"
+            row.error = "Cancelled by user"
+            row.updated_at = datetime.now(timezone.utc)
+            db.commit()
+        return True
+    finally:
+        db.close()
+
+
 def _internal_api_headers() -> Dict[str, str]:
     api_key = os.getenv("INTERNAL_API_KEY", "").strip()
     return {"X-Internal-Key": api_key} if api_key else {}
@@ -1005,7 +1030,10 @@ def main():
             col_spin, col_stop = st.columns([0.85, 0.15])
             with col_stop:
                 if st.button("🛑 Stop Search", key="stop_search_btn", use_container_width=True):
+                    cancel_workflow(user_id, st.session_state.get("active_task_id"))
                     st.session_state["is_researching"] = False
+                    st.session_state["active_task_id"] = None
+                    st.toast("🛑 Research workflow cancelled.")
                     st.rerun()
 
             time.sleep(2)

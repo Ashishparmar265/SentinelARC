@@ -177,11 +177,33 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         """Run stage watchdog timeouts periodically."""
         await self.check_stage_timeouts()
 
+    def _is_task_cancelled(self, task_id: Optional[str]) -> bool:
+        """Return True if task_id was cancelled in memory or in the persisted workflows table."""
+        if not task_id:
+            return False
+        wf = self.active_workflows.get(task_id)
+        if wf and wf.get("status") == "cancelled":
+            return True
+        try:
+            db = SessionLocal()
+            try:
+                row = db.query(Workflow.status).filter(Workflow.task_id == task_id).first()
+                if row and row[0] == "cancelled":
+                    if wf:
+                        wf["status"] = "cancelled"
+                        wf["stage"] = "cancelled"
+                    return True
+            finally:
+                db.close()
+        except Exception as e:
+            logger.debug(f"[{self.agent_id}] Cancellation check notice for {task_id}: {e}")
+        return False
+
     async def check_stage_timeouts(self):
         """Expire any in_progress workflow whose current stage exceeded its configured timeout."""
         now = _utcnow()
         for task_id, workflow in list(self.active_workflows.items()):
-            if workflow.get("status") != "in_progress":
+            if self._is_task_cancelled(task_id) or workflow.get("status") != "in_progress":
                 continue
             stage = workflow.get("stage", "search")
             started_at = workflow.get("stage_started_at") or workflow.get("start_time") or now
@@ -320,6 +342,9 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         payload = StatusUpdatePayload(**message.payload)
         sender_id = message.sender_id
         task_id = payload.task_id
+        if self._is_task_cancelled(task_id):
+            logger.info(f"[{self.agent_id}] Dropping status update for cancelled task {task_id}")
+            return
         
         self.agent_status[sender_id] = payload.status
         logger.info(f"[{self.agent_id}] Status from {sender_id} (Task: {task_id}): {payload.status}")
@@ -332,6 +357,9 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         payload = DataSubmitPayload(**message.payload)
         sender_id = message.sender_id
         task_id = payload.task_id or (payload.data.get("task_id") if isinstance(payload.data, dict) else None)
+        if self._is_task_cancelled(task_id):
+            logger.info(f"[{self.agent_id}] Dropping '{payload.data_type}' for cancelled task {task_id}")
+            return
         
         logger.info(f"[{self.agent_id}] Received '{payload.data_type}' from {sender_id} (Task: {task_id})")
         
