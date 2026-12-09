@@ -6,8 +6,8 @@ services:
     container_name: synapse-rabbitmq
     restart: always
     environment:
-      RABBITMQ_DEFAULT_USER: synapse
-      RABBITMQ_DEFAULT_PASS: synapse123
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
       RABBITMQ_DEFAULT_VHOST: /
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "ping"]
@@ -24,7 +24,7 @@ services:
     container_name: synapse-primary-tooling
     restart: always
     environment:
-      - RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
       - SERVER_PORT=8001
       - SERVER_TYPE=primary_tooling
       - METRICS_ENABLED=true
@@ -45,7 +45,7 @@ services:
     container_name: synapse-filesystem
     restart: always
     environment:
-      - RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
       - SERVER_PORT=8002
       - SERVER_TYPE=filesystem
       - ALLOWED_ROOTS=/app/output,/app/temp
@@ -73,7 +73,7 @@ services:
     privileged: true
     restart: always
     environment:
-      - RABBITMQ_URL=amqp://synapse:synapse123@127.0.0.1:5673/
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@127.0.0.1:5673/
       - PRIMARY_TOOLING_URL=http://primary-tooling-server:8001
       - FILESYSTEM_URL=http://filesystem-server:8002
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
@@ -145,7 +145,8 @@ services:
     container_name: synapse-grafana
     restart: always
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=synapse123
+      - GF_SECURITY_ADMIN_USER=${GF_SECURITY_ADMIN_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD}
       - GF_LOG_LEVEL=info
     volumes:
       - grafana_data:/var/lib/grafana

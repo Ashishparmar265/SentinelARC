@@ -31,13 +31,13 @@ spec:
         env:
         - name: RABBITMQ_DEFAULT_USER
           valueFrom:
-            configMapKeyRef:
-              name: synapse-config
+            secretKeyRef:
+              name: synapse-secrets
               key: RABBITMQ_DEFAULT_USER
         - name: RABBITMQ_DEFAULT_PASS
           valueFrom:
-            configMapKeyRef:
-              name: synapse-config
+            secretKeyRef:
+              name: synapse-secrets
               key: RABBITMQ_DEFAULT_PASS
         - name: RABBITMQ_DEFAULT_VHOST
           valueFrom:

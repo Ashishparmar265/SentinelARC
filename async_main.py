@@ -118,7 +118,9 @@ async def initialize_system():
 
     load_dotenv()
     init_db()
-    rabbitmq_url = os.getenv("RABBITMQ_URL", "amqp://synapse:synapse123@rabbitmq:5672/")
+    rabbitmq_url = os.getenv("RABBITMQ_URL", "").strip()
+    if not rabbitmq_url:
+        raise RuntimeError("RABBITMQ_URL environment variable must be set.")
     mcp_servers = {
         "primary_tooling": os.getenv("PRIMARY_TOOLING_URL", "http://primary-tooling-server:8001"),
         "filesystem": os.getenv("FILESYSTEM_URL", "http://filesystem-server:8002"),

@@ -7,10 +7,7 @@ metadata:
     app: project-synapse
     component: config
 data:
-  # RabbitMQ Configuration
-  RABBITMQ_URL: "amqp://synapse:synapse123@rabbitmq-service:5672/"
-  RABBITMQ_DEFAULT_USER: "synapse"
-  RABBITMQ_DEFAULT_PASS: "synapse123"
+  # RabbitMQ non-secret configuration (credentials belong in Secret 'synapse-secrets')
   RABBITMQ_DEFAULT_VHOST: "/"
   
   # MCP Server URLs

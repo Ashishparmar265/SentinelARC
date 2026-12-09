@@ -36,8 +36,8 @@ spec:
           value: "8002"
         - name: RABBITMQ_URL
           valueFrom:
-            configMapKeyRef:
-              name: synapse-config
+            secretKeyRef:
+              name: synapse-secrets
               key: RABBITMQ_URL
         - name: ALLOWED_ROOTS
           valueFrom:

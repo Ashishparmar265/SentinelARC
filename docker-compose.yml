@@ -4,8 +4,8 @@ services:
     image: rabbitmq:3-management
     container_name: synapse-rabbitmq
     environment:
-      RABBITMQ_DEFAULT_USER: synapse
-      RABBITMQ_DEFAULT_PASS: synapse123
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
       RABBITMQ_DEFAULT_VHOST: /
     ports:
       - "5672:5672"   # AMQP port
@@ -29,7 +29,7 @@ services:
     environment:
       - SERVER_TYPE=primary_tooling
       - PORT=8001
-      - RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
     ports:
       - "8001:8001"
     depends_on:
@@ -53,7 +53,7 @@ services:
       - SERVER_TYPE=filesystem
       - PORT=8002
       - ALLOWED_ROOTS=/app/output,/app/temp
-      - RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
     ports:
       - "8002:8002"
     volumes:
@@ -77,7 +77,7 @@ services:
     env_file:
       - .env
     environment:
-      - RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
       - PRIMARY_TOOLING_URL=http://primary-tooling-server:8001
       - FILESYSTEM_URL=http://filesystem-server:8002
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db

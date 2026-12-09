@@ -2,16 +2,23 @@
 
 > **Configuration Guide**: Comprehensive documentation of environment variables for SentinelARC microservices, agents, MCP servers, and Streamlit UI.
 
-Environment variables can be supplied via a root `.env` file (loaded automatically by `docker-compose.yml`) or injected directly into container orchestration manifests (Docker, Kubernetes).
+Environment variables should be supplied via a root `.env` file (not committed to git; see `.env.example`) or injected directly into container orchestration secrets/manifests (Docker, Kubernetes `synapse-secrets`).
 
 ---
 
-## 1. Core Inter-Service Communication
+## 1. Security & Core Inter-Service Communication
 
 | Variable | Description | Default Value | Required? |
 |---|---|---|---|
-| `RABBITMQ_URL` | AMQP connection URI for the RabbitMQ message broker. | `amqp://synapse:synapse123@rabbitmq:5672/` | **Yes** (Agents & MCP) |
+| `INTERNAL_API_KEY` | Shared secret sent in `X-Internal-Key` header between Streamlit and FastAPI agents API. | *None (must be set)* | **Yes** (Agents & UI) |
+| `ALLOWED_CHAT_MODELS` | Comma-separated allowlist of models accepted by `/general_chat`. | `llama3.1:8b` | No |
+| `RABBITMQ_DEFAULT_USER` | RabbitMQ broker username (must not use committed defaults). | *None (must be set)* | **Yes** (Compose / K8s Secret) |
+| `RABBITMQ_DEFAULT_PASS` | RabbitMQ broker password (must not use committed defaults). | *None (must be set)* | **Yes** (Compose / K8s Secret) |
+| `RABBITMQ_URL` | AMQP connection URI for the RabbitMQ message broker. | *None (must be set)* | **Yes** (Agents & MCP) |
+| `GF_SECURITY_ADMIN_USER` | Grafana admin username. | `admin` | **Yes** (Grafana) |
+| `GF_SECURITY_ADMIN_PASSWORD` | Grafana admin password. | *None (must be set)* | **Yes** (Grafana) |
 | `SYNAPSE_API_URL` | URL used by the Streamlit frontend to communicate with the FastAPI backend. | `http://synapse-agents:8000` | **Yes** (Streamlit) |
+| `DATABASE_URL` | SQLAlchemy database URL for persisted users, sessions, reports, and workflows. | `sqlite:////app/data/sentinelarc.db` (in Docker) | **Yes** (Agents & UI) |
 
 ---
 
@@ -30,17 +37,35 @@ Environment variables can be supplied via a root `.env` file (loaded automatical
 
 | Variable | Description | Default / Recommended | Purpose & Impact |
 |---|---|---|---|
-| `GROQ_API_KEY` | Authentication key for Groq Cloud API. | *User-provided* | **Strongly Recommended**: Powers high-speed LLM inference (~250 tokens/sec) for HyDE search expansion, NLI fact-checking, and 5-part synthesis. |
-| `GROQ_MODEL` | Specific LLM checkpoint used via Groq. | `qwen/qwen3.8-27b` (or `llama-3.3-70b-versatile`) | Selects reasoning vs. speed balance. |
+| `GROQ_API_KEY` | Authentication key for Groq Cloud API. | *User-provided* | **Strongly Recommended**: Powers high-speed LLM inference for HyDE search expansion, reranking, NLI fact-checking, and 5-part synthesis. |
+| `GROQ_MODEL` | Specific LLM checkpoint used via Groq. | `qwen/qwen3.8-27b` | Selects reasoning vs. speed balance. |
 | `OLLAMA_BASE_URL` | Endpoint for local Ollama server if running offline. | `http://localhost:11434` | Automatic fallback when `GROQ_API_KEY` is absent or rate-limited. |
 | `CORE_API_KEY` | API key for CORE academic repository (`api.core.ac.uk`). | *Optional* | Grants higher rate limits for open-access full-text PDF paywall bypass. |
 | `SEMANTIC_SCHOLAR_API_KEY` | Semantic Scholar academic API key. | *Optional* | Raises unauthenticated rate limit threshold (prevents 429 backoffs). |
-| `TAVILY_API_KEY` | Tavily academic/web search API key. | *Optional* | Auxiliary search provider fallback. |
-| `OPENAI_API_KEY` | OpenAI API key. | *Optional* | Alternative model provider if configuring GPT-4o models. |
 
 ---
 
-## 4. Application, Logging & Telemetry Settings
+## 4. Pipeline Timeouts, Load Limits & Cache Configuration
+
+| Variable | Description | Default Value |
+|---|---|---|
+| `STAGE_TIMEOUT_SEARCH` | Per-stage watchdog timeout for search (seconds). | `30` |
+| `STAGE_TIMEOUT_EXTRACTION` | Per-stage watchdog timeout for extraction (seconds). | `90` |
+| `STAGE_TIMEOUT_FACT_CHECK` | Per-stage watchdog timeout for fact-checking (seconds). | `90` |
+| `STAGE_TIMEOUT_SYNTHESIS` | Per-stage watchdog timeout for synthesis (seconds). | `120` |
+| `STAGE_TIMEOUT_SAVE` | Per-stage watchdog timeout for file save (seconds). | `30` |
+| `MAX_USER_CONCURRENT_WORKFLOWS` | Max simultaneously running workflows per user. | `1` |
+| `MAX_USER_WORKFLOWS_PER_HOUR` | Max workflows started per user per rolling hour. | `10` |
+| `MAX_CONCURRENT_WORKFLOWS` | Global cap on concurrently running workflows. | `3` |
+| `SEARCH_CACHE_TTL_HOURS` | TTL in hours for `search_cache`. | `24` |
+| `DOC_CACHE_TTL_HOURS` | TTL in hours for `document_cache`. | `24` |
+| `FACT_CACHE_TTL_HOURS` | TTL in hours for `fact_check_cache`. | `24` |
+| `SYNTHESIS_CACHE_TTL_HOURS` | TTL in hours for `synthesis_cache`. | `24` |
+| `MAX_PDF_BYTES` | Maximum PDF download size in bytes (20 MB). | `20971520` |
+
+---
+
+## 5. Application, Logging & Telemetry Settings
 
 | Variable | Description | Default Value | Options |
 |---|---|---|---|
@@ -51,28 +76,6 @@ Environment variables can be supplied via a root `.env` file (loaded automatical
 
 ---
 
-## 5. Example `.env` File
+## 6. Example `.env` File
 
-```bash
-# Core Networking
-RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
-SYNAPSE_API_URL=http://synapse-agents:8000
-
-# MCP Endpoints
-PRIMARY_TOOLING_URL=http://primary-tooling-server:8001
-FILESYSTEM_URL=http://filesystem-server:8002
-ALLOWED_ROOTS=/app/output,/app/temp,output,temp
-
-# LLM Providers
-GROQ_API_KEY=gsk_your_groq_api_key_here
-GROQ_MODEL=qwen/qwen3.8-27b
-OLLAMA_BASE_URL=http://localhost:11434
-
-# Scholarly Research APIs (Optional)
-CORE_API_KEY=your_core_api_key_here
-SEMANTIC_SCHOLAR_API_KEY=your_s2_key_here
-
-# Telemetry
-METRICS_ENABLED=true
-LOG_LEVEL=INFO
-```
+See [.env.example](../.env.example) for a complete template with placeholder values. Never commit `.env` or real credentials to version control.
