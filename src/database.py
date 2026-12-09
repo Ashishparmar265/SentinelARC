@@ -8,7 +8,7 @@ try:
     HAS_PASSLIB = True
 except ImportError:
     HAS_PASSLIB = False
-from sqlalchemy import create_engine, Column, Integer, String, Text, ForeignKey, DateTime
+from sqlalchemy import create_engine, Column, Integer, String, Text, ForeignKey, DateTime, Boolean
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from sqlalchemy.sql import func
@@ -106,11 +106,11 @@ class User(Base):
     def hash_password(password: str) -> str:
         # Pre-hash with SHA256 and Base64 encode to stay under bcrypt's 72-byte limit
         import hashlib, base64
+        if not HAS_PASSLIB:
+            raise RuntimeError("passlib is required to hash passwords; refusing to store insecure fallback.")
         pwd_hash = hashlib.sha256(password.encode("utf-8")).digest()
         b64_pwd = base64.b64encode(pwd_hash).decode("utf-8")
-        if HAS_PASSLIB:
-            return passlib.hash.bcrypt.hash(b64_pwd)
-        return f"mock_{b64_pwd}"
+        return passlib.hash.bcrypt.hash(b64_pwd)
 
 class UserSession(Base):
     __tablename__ = "user_sessions"
@@ -127,6 +127,21 @@ class SchemaMigration(Base):
     __tablename__ = "schema_migrations"
     name = Column(String(128), primary_key=True)
     applied_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(100), index=True, nullable=False)
+    success = Column(Boolean, nullable=False, default=False)
+    attempted_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class RegistrationAttempt(Base):
+    __tablename__ = "registration_attempts"
+    id = Column(Integer, primary_key=True, index=True)
+    ip_address = Column(String(100), index=True, nullable=False)
+    attempted_at = Column(DateTime(timezone=True), nullable=False)
 
 class Report(Base):
     __tablename__ = "reports"

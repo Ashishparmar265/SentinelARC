@@ -13,6 +13,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from src.database import SessionLocal, User, Report, init_db
+from src.auth_utils import authenticate_user, extract_client_ip, register_user
 from src.session_utils import (
     create_session,
     verify_session,
@@ -130,22 +131,20 @@ def show_login_page():
                     if not username or not password:
                         st.error("Please enter both username and password.")
                     else:
-                        db = SessionLocal()
-                        user = db.query(User).filter(User.username == username).first()
-                        db.close()
-                        if user and user.verify_password(password):
+                        user_info, auth_error = authenticate_user(username, password)
+                        if user_info:
                             # Completely clear previous user's session state to prevent cross-account data leaks
                             for k in list(st.session_state.keys()):
                                 del st.session_state[k]
-                                
+
                             st.session_state["authenticated"] = True
-                            st.session_state["user_id"] = user.id
-                            st.session_state["username"] = user.username
-                            st.session_state["_authenticated_user_id"] = user.id
+                            st.session_state["user_id"] = user_info["id"]
+                            st.session_state["username"] = user_info["username"]
+                            st.session_state["_authenticated_user_id"] = user_info["id"]
                             st.session_state["chat_history"] = []
                             st.session_state["shown_reports"] = set()
 
-                            token = create_session(user.id, remember_me=remember_me)
+                            token = create_session(user_info["id"], remember_me=remember_me)
                             max_age = REMEMBER_ME_TTL_SECONDS if remember_me else DEFAULT_SESSION_TTL_SECONDS
                             st.session_state["session_token"] = token
                             st.session_state["_pending_cookie_html"] = build_set_session_cookie_html(token, max_age)
@@ -153,7 +152,7 @@ def show_login_page():
                             st.toast("👋 Welcome back to SentinelARC!")
                             st.rerun()
                         else:
-                            st.error("Invalid username or password.")
+                            st.error(auth_error or "Invalid username or password.")
                             
         with tab_register:
             with st.form("register_form"):
@@ -165,20 +164,16 @@ def show_login_page():
                     if not reg_username or not reg_password:
                         st.error("Please fill out all fields.")
                     else:
-                        db = SessionLocal()
-                        existing = db.query(User).filter(User.username == reg_username).first()
-                        if existing:
-                            st.error("Username already taken. Please choose another.")
+                        try:
+                            headers = getattr(st.context, "headers", None)
+                        except Exception:
+                            headers = None
+                        client_ip = extract_client_ip(headers)
+                        ok, msg = register_user(reg_username, reg_password, client_ip=client_ip)
+                        if ok:
+                            st.success(msg)
                         else:
-                            new_user = User(
-                                username=reg_username, 
-                                password_hash=User.hash_password(reg_password)
-                            )
-                            db.add(new_user)
-                            db.commit()
-                            db.refresh(new_user)
-                            st.success("Account created successfully! Please sign in.")
-                        db.close()
+                            st.error(msg)
 
 
 def _internal_api_headers() -> Dict[str, str]:
