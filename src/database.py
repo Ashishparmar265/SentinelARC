@@ -143,6 +143,18 @@ class RegistrationAttempt(Base):
     ip_address = Column(String(100), index=True, nullable=False)
     attempted_at = Column(DateTime(timezone=True), nullable=False)
 
+
+class Workflow(Base):
+    __tablename__ = "workflows"
+    task_id = Column(String(64), primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    query = Column(Text, nullable=False)
+    status = Column(String(32), nullable=False, default="in_progress", index=True)
+    stage = Column(String(32), nullable=False, default="search")
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
 class Report(Base):
     __tablename__ = "reports"
     id = Column(Integer, primary_key=True, index=True)

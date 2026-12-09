@@ -154,6 +154,26 @@ class AsyncSearchAgent(AsyncBaseAgent):
         task_id = task_data.get("task_id", "unknown")
         strategy = task_data.get("strategy", "standard")
         logger.info(f"[{self.agent_id}] 📡 Academic Research Query (task: {task_id}): '{query}'")
+        try:
+            await self._execute_search(query, task_id, strategy)
+        except Exception as e:
+            logger.error(f"[{self.agent_id}] Search failed (task: {task_id}): {e}", exc_info=True)
+            await self._send_error_status(str(e), task_id)
+
+    async def _send_error_status(self, error_message: str, task_id: str = None):
+        """Send error status update to orchestrator."""
+        status_message = self.create_message(
+            receiver_id=self.orchestrator_id,
+            msg_type=ACPMsgType.STATUS_UPDATE,
+            payload=StatusUpdatePayload(
+                status=f"search_failed: {error_message}",
+                progress=0.0,
+                task_id=task_id,
+            ).model_dump(),
+        )
+        await self.send_message(status_message)
+
+    async def _execute_search(self, query: str, task_id: str, strategy: str):
 
         # Step 0: Check Cache for Instant Sub-Second Return
         cached_papers = self._check_cache(query)

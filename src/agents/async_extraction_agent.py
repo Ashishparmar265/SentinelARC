@@ -179,8 +179,13 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
             else:
                 logger.warning(f"[{self.agent_id}] Unknown task type: {task_type}")
         except Exception as e:
+            task_id = None
+            try:
+                task_id = message.payload.get("task_data", {}).get("task_id")
+            except Exception:
+                pass
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
-            await self._send_error_status(str(e))
+            await self._send_error_status(str(e), task_id)
 
     async def _handle_batch_extraction(self, task_data: Dict[str, Any]):
         """Execute concurrent extraction over a batch of candidate papers."""

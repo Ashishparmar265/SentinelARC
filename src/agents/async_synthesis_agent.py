@@ -27,6 +27,7 @@ from typing import Dict, List, Any, Optional
 from groq import AsyncGroq
 from .async_base_agent import AsyncBaseAgent
 from ..database import get_sqlite_path
+from ..fallback import build_fallback_report
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload,
     DataSubmitPayload, LogBroadcastPayload
@@ -127,8 +128,13 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             else:
                 logger.warning(f"[{self.agent_id}] Unknown task type: {payload.task_type}")
         except Exception as e:
+            task_id = None
+            try:
+                task_id = message.payload.get("task_data", {}).get("task_id")
+            except Exception:
+                pass
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
-            await self._send_error_status(str(e))
+            await self._send_error_status(str(e), task_id)
 
     async def _synthesize_research_report(self, task_data: Dict[str, Any], task_id: str = None):
         """Synthesize research findings into a 5-part literature survey."""
@@ -435,32 +441,11 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
 
     def _build_deterministic_report(self, query: str, sources: List[Dict[str, Any]]) -> str:
         """Deterministic fallback when all LLM inference endpoints fail."""
-        lines = [
-            f"# Research Synthesis: {query}\n\n",
-            "> ⚠️ **Notice:** LLM synthesis endpoints temporarily reached capacity. Generated via SentinelARC Deterministic Academic Survey Index.\n\n",
-            "## 1. 📌 Executive Summary & Key Takeaways\n",
-            f"This report synthesizes empirical research investigating **{query}** across indexed scholarly databases.\n\n",
-            "## 2. 🏆 Landmark Papers & Core Foundations\n"
-        ]
-        anchors = [s for s in sources if s.get("is_anchor")]
-        if anchors:
-            for a in anchors:
-                lines.append(f"- **[{a.get('title')}]({a.get('url', '#')})** [🏆 SEMINAL ANCHOR]: {a.get('abstract', '')[:400]}...\n\n")
-        else:
-            lines.append("Foundational paradigms established in literature reviewed below.\n\n")
-
-        lines.append("## 3. 📊 Methods Comparison & Proven Benchmarks\n")
-        for idx, s in enumerate(sources):
-            title = s.get("title", f"Source {idx+1}")
-            url = s.get("url", "#")
-            text = (s.get("content") or s.get("abstract") or "No text available.")[:600]
-            lines.append(f"### {idx+1}. [{title}]({url})\n{text}...\n\n")
-
-        lines.append("## 4. ⚖️ Key Debates, Trade-Offs & Disagreements\n")
-        lines.append("Trade-offs in empirical performance, computational overhead, and real-world robustness are highlighted across comparative studies.\n\n")
-        lines.append("## 5. 🚀 Future Directions & Real-World Challenges\n")
-        lines.append("Key frontiers include edge deployment optimization, latency bounds, and cross-dataset generalization.\n\n")
-        return "".join(lines)
+        return build_fallback_report(
+            query=query,
+            sources=sources,
+            reason="LLM synthesis endpoints temporarily reached capacity.",
+        )
 
     async def _deliver_synthesis_report(
         self, 

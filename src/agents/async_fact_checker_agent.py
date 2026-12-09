@@ -145,8 +145,13 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
             else:
                 logger.warning(f"[{self.agent_id}] Unknown task type: {payload.task_type}")
         except Exception as e:
+            task_id = None
+            try:
+                task_id = message.payload.get("task_data", {}).get("task_id")
+            except Exception:
+                pass
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
-            await self._send_error_status(str(e))
+            await self._send_error_status(str(e), task_id)
     
     async def _handle_validation_request(self, message: ACPMessage):
         """Handle direct validation requests from other agents."""
