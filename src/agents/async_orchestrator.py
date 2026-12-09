@@ -299,15 +299,11 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         except Exception as e:
             logger.error(f"[{self.agent_id}] Error handling message: {e}", exc_info=True)
     
-    async def start_research(self, query: str, user_id: int, task_id: Optional[str] = None):
-        """
-        Initiate an academic research workflow.
-        """
+    def register_workflow(self, query: str, user_id: int, task_id: Optional[str] = None) -> str:
+        """Synchronously register a new workflow in memory and SQLite before background execution."""
         if not task_id or task_id == "default_task":
             task_id = generate_task_id()
 
-        logger.info(f"[{self.agent_id}] 🚀 Starting Research Pipeline (Task: {task_id}, User: {user_id}): '{query}'")
-        
         now = _utcnow()
         workflow = {
             "task_id": task_id,
@@ -329,7 +325,19 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         self.active_workflows[task_id] = workflow
         self._persist_workflow(workflow)
         self._prune_old_workflows()
-        
+        return task_id
+
+    async def start_research(self, query: str, user_id: int, task_id: Optional[str] = None):
+        """
+        Initiate an academic research workflow.
+        """
+        if not task_id or task_id == "default_task":
+            task_id = generate_task_id()
+
+        if task_id not in self.active_workflows:
+            self.register_workflow(query, user_id, task_id)
+
+        logger.info(f"[{self.agent_id}] 🚀 Starting Research Pipeline (Task: {task_id}, User: {user_id}): '{query}'")
         await self._broadcast_log("INFO", f"Research workflow initiated (Task: {task_id}): '{query}'")
         
         # Step 1: Dispatch multi-source search to Search Agent

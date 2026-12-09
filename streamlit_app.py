@@ -319,7 +319,13 @@ def trigger_research(query: str, user_id: int) -> dict:
         headers=_internal_api_headers(),
         timeout=(5, None),
     )
-    resp.raise_for_status()
+    if resp.status_code >= 400:
+        detail = None
+        try:
+            detail = resp.json().get("detail")
+        except Exception:
+            detail = resp.text or f"HTTP {resp.status_code}"
+        raise RuntimeError(detail or f"Research request rejected (HTTP {resp.status_code})")
     return resp.json()
 
 
@@ -982,7 +988,8 @@ def main():
                 st.toast("🚀 Swarm activated! Gathering and synthesizing sources...")
                 st.rerun()
             except Exception as e:
-                st.error(f"Failed to start research: {e}")
+                st.session_state["last_query"] = None
+                st.error(f"Research request rejected: {e}")
 
     # ── LIVE SWARM STEPPER (When active) ────────────────────────────────
     if st.session_state.get("is_researching"):

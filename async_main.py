@@ -9,8 +9,9 @@ import os
 import secrets
 import shutil
 import sys
+from datetime import datetime, timedelta, timezone
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -18,7 +19,8 @@ from pydantic import BaseModel, Field, field_validator
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
-from src.database import init_db
+from src.database import SessionLocal, Workflow, init_db
+from src.agents.async_base_agent import generate_task_id
 from src.message_bus.rabbitmq_bus import RabbitMQBus
 from src.agents.async_orchestrator import AsyncOrchestratorAgent
 from src.agents.async_search_agent import AsyncSearchAgent
@@ -180,21 +182,97 @@ async def health():
         "orchestrator_ready": state["orchestrator"] is not None
     }
 
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+def check_workflow_limits(
+    user_id: int,
+    active_workflows: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Optional[str]:
+    """
+    Enforce per-user concurrent (default 1), per-user hourly (env), and global concurrent (default 3) limits.
+    Returns a user-facing rejection message if blocked, else None.
+    """
+    max_user_concurrent = _int_env("MAX_USER_CONCURRENT_WORKFLOWS", 1)
+    max_user_hourly = _int_env("MAX_USER_WORKFLOWS_PER_HOUR", 10)
+    max_global_concurrent = _int_env("MAX_CONCURRENT_WORKFLOWS", 3)
+
+    now = datetime.now(timezone.utc)
+    one_hour_ago = now - timedelta(hours=1)
+
+    active_by_id: Dict[str, int] = {}
+    if isinstance(active_workflows, dict):
+        for tid, wf in active_workflows.items():
+            if wf.get("status") == "in_progress":
+                active_by_id[tid] = wf.get("user_id", 0)
+
+    db = SessionLocal()
+    try:
+        for row in db.query(Workflow).filter(Workflow.status == "in_progress").all():
+            active_by_id[row.task_id] = row.user_id
+
+        user_active = sum(1 for uid in active_by_id.values() if uid == user_id)
+        if user_active >= max_user_concurrent:
+            return (
+                f"You already have an active research workflow running (limit: {max_user_concurrent}). "
+                "Please wait for it to finish or stop it first."
+            )
+
+        global_active = len(active_by_id)
+        if global_active >= max_global_concurrent:
+            return (
+                f"System capacity reached ({max_global_concurrent} concurrent research workflows running). "
+                "Please try again shortly."
+            )
+
+        hourly_count = (
+            db.query(Workflow)
+            .filter(Workflow.user_id == user_id, Workflow.created_at >= one_hour_ago)
+            .count()
+        )
+        if hourly_count >= max_user_hourly:
+            return (
+                f"Hourly research limit reached ({max_user_hourly} per hour). "
+                "Please try again later."
+            )
+    finally:
+        db.close()
+
+    return None
+
+
 @app.post("/research")
 async def start_research(
     request: ResearchRequest,
     background_tasks: BackgroundTasks,
     _: str = Depends(verify_internal_key),
 ):
-    if not state["orchestrator"]:
+    orch = state["orchestrator"]
+    if not orch:
         raise HTTPException(status_code=503, detail="System initializing, please wait...")
-    
-    logger.info(f"📥 Received Research Request: {request.query} from User {request.user_id} (task_id: {request.task_id})")
-    background_tasks.add_task(state["orchestrator"].start_research, request.query, request.user_id, request.task_id)
+
+    orch_active = getattr(orch, "active_workflows", None)
+    rejection = check_workflow_limits(
+        request.user_id,
+        orch_active if isinstance(orch_active, dict) else None,
+    )
+    if rejection:
+        raise HTTPException(status_code=429, detail=rejection)
+
+    task_id = request.task_id if request.task_id and request.task_id != "default_task" else generate_task_id()
+    if isinstance(orch_active, dict) and callable(getattr(orch, "register_workflow", None)):
+        task_id = orch.register_workflow(request.query, request.user_id, task_id)
+
+    logger.info(f"📥 Received Research Request: {request.query} from User {request.user_id} (task_id: {task_id})")
+    background_tasks.add_task(orch.start_research, request.query, request.user_id, task_id)
     
     return {
         "status": "task_received",
-        "task_id": request.task_id,
+        "task_id": task_id,
         "query": request.query
     }
 

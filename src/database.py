@@ -184,8 +184,8 @@ class Workflow(Base):
     status = Column(String(32), nullable=False, default="in_progress", index=True)
     stage = Column(String(32), nullable=False, default="search")
     error = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=func.now())
 
 class Report(Base):
     __tablename__ = "reports"
