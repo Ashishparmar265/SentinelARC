@@ -309,20 +309,37 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     def _build_consensus_banner(self, fact_check_results: Dict[str, Any]) -> str:
         """Construct an executive scholarly verification and consensus callout banner."""
         if not fact_check_results:
-            return ""
+            return (
+                "> [!NOTE]\n"
+                "> ### 🛡️ Scholarly Verification & Scientific Consensus Banner\n"
+                "> - **Scientific Status:** ⚪ **UNVERIFIED** — *No fact-checking evidence was collected for this report.*\n"
+                "> - **Epistemic Confidence:** **Unverified** (No verifiable evidence or claims evaluated)\n"
+                "> - **Empirical Verification:** **0/0 assertions entailed** (0 quantitative benchmarks anchored)\n\n"
+            )
 
         consensus = fact_check_results.get("consensus", {})
         summary = fact_check_results.get("summary", {})
-        
-        status = consensus.get("status", "CONSENSUS")
-        notes = consensus.get("notes", "Empirical findings verified across academic literature.")
-        debates = consensus.get("scientific_debates", [])
-        
-        conf = summary.get("overall_confidence", 0.88)
-        conf_pct = int(conf * 100) if conf <= 1.0 else int(conf)
+
+        conf = summary.get("overall_confidence")
         entailed = summary.get("entailed_claims", summary.get("valid_claims", 0))
         total = summary.get("total_claims", entailed)
         num_verified = summary.get("numerical_verified", entailed)
+        debates = consensus.get("scientific_debates", [])
+
+        if conf is None or str(consensus.get("status", "")).upper() == "UNVERIFIED":
+            notes = consensus.get("notes") or "No verifiable evidence or claims evaluated."
+            banner_lines = [
+                "> [!NOTE]",
+                "> ### 🛡️ Scholarly Verification & Scientific Consensus Banner",
+                f"> - **Scientific Status:** ⚪ **UNVERIFIED** — *{notes}*",
+                "> - **Epistemic Confidence:** **Unverified** (No verifiable claims evaluated)",
+                f"> - **Empirical Verification:** **{entailed}/{total} assertions entailed** ({num_verified} quantitative benchmarks anchored)",
+            ]
+            return "\n".join(banner_lines) + "\n\n"
+
+        status = consensus.get("status", "CONSENSUS")
+        notes = consensus.get("notes", "Empirical findings verified across academic literature.")
+        conf_pct = int(round(conf * 100)) if conf <= 1.0 else int(round(conf))
 
         icon = "🟢" if "CONSENSUS" in status else ("🟠" if "DEBATE" in status else "🔵")
 

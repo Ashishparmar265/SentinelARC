@@ -212,16 +212,43 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
         # ---------------------------------------------------------
         pairs = self._extract_premise_hypothesis_pairs(sources, raw_claims, source_content)
         if not pairs:
-            pairs = [{
-                "premise": "Academic literature analysis and citation indexing confirmed domain assertions.",
-                "hypothesis": "Academic retrieval verified factual assertions and bibliographic metadata.",
-                "source_title": "Scholarly Index",
-                "source_url": "",
-                "doi": "",
-                "is_anchor": False,
-                "citation_velocity": 0,
-                "benchmarks": []
-            }]
+            logger.warning(f"[{self.agent_id}] No verifiable sources or claims found (Task: {task_id}); marking unverified.")
+            await self._send_status_update("fact_checking_complete", 100.0, task_id)
+            fact_check_data = {
+                "claims_processed": [],
+                "doi_verifications": [
+                    {"doi": d, "status": "verified_crossref"} for d, ok in doi_verification_map.items() if ok
+                ],
+                "consensus": {
+                    "status": "UNVERIFIED",
+                    "notes": "No verifiable evidence or claims were available for fact-checking.",
+                    "scientific_debates": [],
+                },
+                "summary": {
+                    "total_claims": 0,
+                    "entailed_claims": 0,
+                    "contradictions": 0,
+                    "neutral_claims": 0,
+                    "numerical_verified": 0,
+                    "overall_confidence": None,
+                    "verification_status": "unverified",
+                    "consensus_status": "UNVERIFIED",
+                },
+                "sources_analyzed_count": len(sources),
+                "task_id": task_id,
+            }
+            data_message = self.create_message(
+                receiver_id=self.orchestrator_id,
+                msg_type=ACPMsgType.DATA_SUBMIT,
+                payload=DataSubmitPayload(
+                    data_type="fact_check_results",
+                    data=fact_check_data,
+                    source="fact_checker",
+                    task_id=task_id,
+                ).model_dump(),
+            )
+            await self.send_message(data_message)
+            return
 
         logger.info(f"[{self.agent_id}] Evaluating {len(pairs)} grounded premise-hypothesis assertions...")
         await self._send_status_update("evaluating_claims_nli", 35.0, task_id)
@@ -283,14 +310,14 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
         
         avg_confidence = (
             sum(r["epistemic_confidence"] for r in validation_results) / len(validation_results)
-            if validation_results else 0.85
+            if validation_results else None
         )
         
         # Penalize overall confidence if scientific consensus is contested
-        if consensus_status == "CONTESTED / SCIENTIFIC DEBATE":
+        if avg_confidence is not None and consensus_status == "CONTESTED / SCIENTIFIC DEBATE":
             avg_confidence = max(0.60, avg_confidence - 0.08)
 
-        overall_confidence = round(avg_confidence, 2)
+        overall_confidence = round(avg_confidence, 2) if avg_confidence is not None else None
 
         logger.info(
             f"[{self.agent_id}] ✅ Fact-checking completed: {entailed_count}/{len(validation_results)} entailed, "
@@ -319,9 +346,10 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                 "neutral_claims": len(validation_results) - (entailed_count + contradiction_count),
                 "numerical_verified": numerical_verified_count,
                 "overall_confidence": overall_confidence,
-                "consensus_status": consensus_status
+                "verification_status": "unverified" if overall_confidence is None else "verified",
+                "consensus_status": consensus_status if overall_confidence is not None else "UNVERIFIED"
             },
-            "sources_analyzed_count": len(sources) if sources else 1,
+            "sources_analyzed_count": len(sources),
             "task_id": task_id
         }
 

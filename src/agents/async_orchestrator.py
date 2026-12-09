@@ -454,17 +454,18 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             return
         results_data = payload.data
         summary = results_data.get("summary", {})
-        overall_confidence = summary.get("overall_confidence", 0.85)
+        overall_confidence = summary.get("overall_confidence")
         workflow["fact_check_results"] = results_data
-        
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Fact check confidence score: {overall_confidence:.2f}")
 
-        # If confidence is critically low and we haven't retried yet, query Search Authority with broadened perspective
-        if overall_confidence < 0.65 and workflow.get("search_retries", 0) < 1:
+        conf_display = f"{overall_confidence:.2f}" if overall_confidence is not None else "unverified (None)"
+        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Fact check confidence score: {conf_display}")
+
+        # If confidence is unverified or critically low and we haven't retried yet, broaden search
+        if (overall_confidence is None or overall_confidence < 0.65) and workflow.get("search_retries", 0) < 1:
             workflow["search_retries"] += 1
             self._set_stage(workflow, "search")
-            logger.warning(f"[{self.agent_id}] Low confidence ({overall_confidence:.2f}). Triggering search broadening retry.")
-            await self._broadcast_log("WARNING", f"Low confidence ({overall_confidence:.2f}). Expanding search perspective...")
+            logger.warning(f"[{self.agent_id}] Low/unverified confidence ({conf_display}). Triggering search broadening retry.")
+            await self._broadcast_log("WARNING", f"Low/unverified confidence ({conf_display}). Expanding search perspective...")
             await self._assign_search_task(
                 f"{workflow['query']} empirical validation", 
                 workflow["user_id"], 
