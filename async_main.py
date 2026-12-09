@@ -4,18 +4,23 @@ Async Main Application - FastAPI Service Edition
 """
 
 import asyncio
-import os
-import sys
 import logging
+import os
+import secrets
+import shutil
+import sys
+from datetime import datetime, timedelta, timezone
 
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
-from fastapi import FastAPI, BackgroundTasks, HTTPException
-from pydantic import BaseModel
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field, field_validator
 
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
+from src.database import SessionLocal, Workflow, init_db
+from src.agents.async_base_agent import generate_task_id
 from src.message_bus.rabbitmq_bus import RabbitMQBus
 from src.agents.async_orchestrator import AsyncOrchestratorAgent
 from src.agents.async_search_agent import AsyncSearchAgent
@@ -37,15 +42,69 @@ state = {
 }
 
 class ResearchRequest(BaseModel):
-    query: str
+    query: str = Field(..., min_length=1, max_length=1000)
     user_id: int
     task_id: str = "default_task"
 
+    @field_validator("query")
+    @classmethod
+    def validate_query_not_blank(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("query must not be empty")
+        if len(stripped) > 1000:
+            raise ValueError("query must be at most 1000 characters")
+        return stripped
+
+
 class GeneralChatRequest(BaseModel):
-    query: str
-    model: str
-    history: List[Dict[str, str]]
+    query: str = Field(..., min_length=1, max_length=4000)
+    model: str = Field(..., min_length=1, max_length=128)
+    history: List[Dict[str, str]] = Field(default_factory=list, max_length=20)
     user_id: int
+
+    @field_validator("query")
+    @classmethod
+    def validate_chat_query_not_blank(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("query must not be empty")
+        if len(stripped) > 4000:
+            raise ValueError("query must be at most 4000 characters")
+        return stripped
+
+
+def validate_required_env() -> str:
+    """Verify INTERNAL_API_KEY is configured before accepting requests."""
+    key = os.getenv("INTERNAL_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError(
+            "INTERNAL_API_KEY environment variable must be set to start Synapse API."
+        )
+    return key
+
+
+def get_allowed_chat_models() -> set[str]:
+    raw = os.getenv("ALLOWED_CHAT_MODELS", "llama3.1:8b")
+    return {m.strip() for m in raw.split(",") if m.strip()}
+
+
+async def verify_internal_key(
+    x_internal_key: Optional[str] = Header(default=None, alias="X-Internal-Key")
+) -> str:
+    """Require X-Internal-Key header matching INTERNAL_API_KEY."""
+    expected = os.getenv("INTERNAL_API_KEY", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=500,
+            detail="Server misconfigured: INTERNAL_API_KEY is not set",
+        )
+    if not x_internal_key or not secrets.compare_digest(x_internal_key, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing X-Internal-Key",
+        )
+    return x_internal_key
 
 logging.basicConfig(
     level=logging.INFO,
@@ -60,7 +119,10 @@ async def initialize_system():
         return
 
     load_dotenv()
-    rabbitmq_url = os.getenv("RABBITMQ_URL", "amqp://synapse:synapse123@rabbitmq:5672/")
+    init_db()
+    rabbitmq_url = os.getenv("RABBITMQ_URL", "").strip()
+    if not rabbitmq_url:
+        raise RuntimeError("RABBITMQ_URL environment variable must be set.")
     mcp_servers = {
         "primary_tooling": os.getenv("PRIMARY_TOOLING_URL", "http://primary-tooling-server:8001"),
         "filesystem": os.getenv("FILESYSTEM_URL", "http://filesystem-server:8002"),
@@ -94,6 +156,9 @@ async def initialize_system():
 
 @app.on_event("startup")
 async def startup_event():
+    load_dotenv()
+    validate_required_env()
+
     # Start initialization in the background
     asyncio.create_task(initialize_system())
     
@@ -102,10 +167,11 @@ async def startup_event():
         asyncio.create_task(start_metrics_server(9090))
         logger.info("Prometheus metrics server task started on port 9090")
 
-    import subprocess
-    subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    await asyncio.sleep(5)  # Wait for server to be ready
-    logger.info("Ollama server started in background")
+    if shutil.which("ollama") and os.getenv("START_OLLAMA", "true").lower() == "true":
+        import subprocess
+        subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        await asyncio.sleep(5)  # Wait for server to be ready
+        logger.info("Ollama server started in background")
     
 
 @app.get("/health")
@@ -116,24 +182,125 @@ async def health():
         "orchestrator_ready": state["orchestrator"] is not None
     }
 
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+def check_workflow_limits(
+    user_id: int,
+    active_workflows: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Optional[str]:
+    """
+    Enforce per-user concurrent (default 1), per-user hourly (env), and global concurrent (default 3) limits.
+    Returns a user-facing rejection message if blocked, else None.
+    """
+    max_user_concurrent = _int_env("MAX_USER_CONCURRENT_WORKFLOWS", 1)
+    max_user_hourly = _int_env("MAX_USER_WORKFLOWS_PER_HOUR", 10)
+    max_global_concurrent = _int_env("MAX_CONCURRENT_WORKFLOWS", 3)
+    stale_minutes = _int_env("STALE_WORKFLOW_MINUTES", 15)
+
+    now = datetime.now(timezone.utc)
+    one_hour_ago = now - timedelta(hours=1)
+    stale_cutoff = now - timedelta(minutes=stale_minutes)
+
+    def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+        if dt is None:
+            return None
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+    active_by_id: Dict[str, int] = {}
+    if isinstance(active_workflows, dict):
+        for tid, wf in active_workflows.items():
+            if wf.get("status") == "in_progress":
+                ts = _as_utc(wf.get("updated_at") or wf.get("start_time"))
+                if ts is None or ts >= stale_cutoff:
+                    active_by_id[tid] = wf.get("user_id", 0)
+
+    db = SessionLocal()
+    try:
+        for row in db.query(Workflow).filter(Workflow.status == "in_progress").all():
+            ts = _as_utc(row.updated_at or row.created_at)
+            if ts is not None and ts < stale_cutoff:
+                continue
+            active_by_id[row.task_id] = row.user_id
+
+        user_active = sum(1 for uid in active_by_id.values() if uid == user_id)
+        if user_active >= max_user_concurrent:
+            return (
+                f"You already have an active research workflow running (limit: {max_user_concurrent}). "
+                "Please wait for it to finish or stop it first."
+            )
+
+        global_active = len(active_by_id)
+        if global_active >= max_global_concurrent:
+            return (
+                f"System capacity reached ({max_global_concurrent} concurrent research workflows running). "
+                "Please try again shortly."
+            )
+
+        hourly_count = (
+            db.query(Workflow)
+            .filter(Workflow.user_id == user_id, Workflow.created_at >= one_hour_ago)
+            .count()
+        )
+        if hourly_count >= max_user_hourly:
+            return (
+                f"Hourly research limit reached ({max_user_hourly} per hour). "
+                "Please try again later."
+            )
+    finally:
+        db.close()
+
+    return None
+
+
 @app.post("/research")
-async def start_research(request: ResearchRequest, background_tasks: BackgroundTasks):
-    if not state["orchestrator"]:
+async def start_research(
+    request: ResearchRequest,
+    background_tasks: BackgroundTasks,
+    _: str = Depends(verify_internal_key),
+):
+    orch = state["orchestrator"]
+    if not orch:
         raise HTTPException(status_code=503, detail="System initializing, please wait...")
-    
-    logger.info(f"📥 Received Research Request: {request.query} from User {request.user_id} (task_id: {request.task_id})")
-    background_tasks.add_task(state["orchestrator"].start_research, request.query, request.user_id, request.task_id)
+
+    orch_active = getattr(orch, "active_workflows", None)
+    rejection = check_workflow_limits(
+        request.user_id,
+        orch_active if isinstance(orch_active, dict) else None,
+    )
+    if rejection:
+        raise HTTPException(status_code=429, detail=rejection)
+
+    task_id = request.task_id if request.task_id and request.task_id != "default_task" else generate_task_id()
+    if isinstance(orch_active, dict) and callable(getattr(orch, "register_workflow", None)):
+        task_id = orch.register_workflow(request.query, request.user_id, task_id)
+
+    logger.info(f"📥 Received Research Request: {request.query} from User {request.user_id} (task_id: {task_id})")
+    background_tasks.add_task(orch.start_research, request.query, request.user_id, task_id)
     
     return {
         "status": "task_received",
-        "task_id": request.task_id,
+        "task_id": task_id,
         "query": request.query
     }
 
 @app.post("/general_chat")
-async def general_chat(request: GeneralChatRequest):
+async def general_chat(
+    request: GeneralChatRequest,
+    _: str = Depends(verify_internal_key),
+):
+    allowed_models = get_allowed_chat_models()
+    if request.model not in allowed_models:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Model '{request.model}' is not in ALLOWED_CHAT_MODELS.",
+        )
+
     from fastapi.responses import StreamingResponse
-    import json
     from ollama import AsyncClient
     
     messages = []
@@ -167,5 +334,7 @@ async def general_chat(request: GeneralChatRequest):
 
 if __name__ == "__main__":
     import uvicorn
+    load_dotenv()
+    validate_required_env()
     # Use 0.0.0.0 for Docker networking
     uvicorn.run(app, host="0.0.0.0", port=8000)

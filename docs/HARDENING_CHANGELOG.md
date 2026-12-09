@@ -1,0 +1,141 @@
+# SentinelARC Hardening Changelog
+
+Branch: `hardening/security-logic-tests`
+
+---
+
+## Part 0 — Test Infrastructure
+
+### T0. Dev dependencies, test fixtures, and integration test quarantine
+- **What changed:** Added `requirements-dev.txt` (`pytest`, `pytest-asyncio`, `respx`, `responses`, `freezegun`, `pytest-cov`, `httpx`) and `pytest.ini` (`asyncio_mode = auto`, skipping `@pytest.mark.integration` by default). Created `tests/conftest.py` providing per-test isolated temporary SQLite databases via `DATABASE_URL` (`temp_db`), `FakeMessageBus` replacing RabbitMQ, `mock_groq` (mocking sync `Groq` and `AsyncGroq`), `mock_http` (mocking OpenAlex, Semantic Scholar, arXiv, PubMed, Crossref, Unpaywall, CORE, and PDF URLs), and an autouse external-socket network blocker (`block_external_network`). Quarantined `tests/integration/test_e2e_workflow.py` with `@pytest.mark.integration` (plus safe `docker` import guard and `src.*` import fix) and updated `tests/test_filesystem_and_file_save.py` to use isolated temp paths/DBs.
+- **Files touched:** `requirements-dev.txt`, `pytest.ini`, `tests/conftest.py`, `tests/integration/test_e2e_workflow.py`, `tests/test_filesystem_and_file_save.py`, `tests/test_fixtures_smoke.py`.
+- **Tests:** `tests/test_fixtures_smoke.py`, `tests/test_filesystem_and_file_save.py`.
+
+---
+
+## Part 1 — Security
+
+### S1. Database moved out of git and protected across deploys
+- **What changed:** Moved default SQLite database location to `/app/data/sentinelarc.db` (`data/sentinelarc.db` locally), added `data/` and `backups/` to `.gitignore`, and added `get_database_url()`, `get_sqlite_path()`, and one-time `migrate_legacy_db_if_needed()` in `src/database.py` (invoked on startup in `init_db()` and `async_main.py`). Replaced all hardcoded `db_candidates` / `output/sentinelarc.db` paths in `src/agents/*.py` with `get_sqlite_path()`. Bind-mounted `./data:/app/data` and set `DATABASE_URL=sqlite:////app/data/sentinelarc.db` in `docker-compose.optimized.yml` and `docker-compose.yml`, and created `/app/data` in `docker/agents.Dockerfile` and `docker/streamlit.Dockerfile`. Untracked `output/sentinelarc.db` and `output/reports/**` via `git rm --cached` while preserving local files. Updated `.github/workflows/deploy.yml` to back up `data/sentinelarc.db` (and legacy `output/sentinelarc.db` if present) to `backups/` keeping the last 10 snapshots before `git reset --hard` without modifying `data/`.
+- **Files touched:** `.gitignore`, `src/database.py`, `src/agents/async_search_agent.py`, `src/agents/async_extraction_agent.py`, `src/agents/async_fact_checker_agent.py`, `src/agents/async_synthesis_agent.py`, `src/agents/async_file_save_agent.py`, `async_main.py`, `docker-compose.optimized.yml`, `docker-compose.yml`, `docker/agents.Dockerfile`, `docker/streamlit.Dockerfile`, `.github/workflows/deploy.yml` (plus untracked `output/` index entries).
+- **Tests:** `tests/test_s1_database_path.py`, `tests/test_filesystem_and_file_save.py::test_file_save_agent_components`.
+
+### S2. Internal ports closed and Prometheus admin API removed
+- **What changed:** Removed public `ports:` bindings from `rabbitmq`, `primary-tooling-server`, `filesystem-server`, `synapse-agents`, `synapse-streamlit`, `prometheus`, and `grafana` in `docker-compose.optimized.yml` so only `caddy` exposes ports 80 and 443. Removed `--web.enable-admin-api` from the `prometheus` command. Kept `privileged: true` on `synapse-agents` with an explicit comment documenting its requirement for CRIU/Phantom Supervisor (`docker/agents.Dockerfile` `/app/interceptor` on `127.0.0.1:5673`, `lifecycle_manager.sh`, and `./experimental_snapshots:/snapshots`).
+- **Files touched:** `docker-compose.optimized.yml`.
+- **Tests:** `tests/test_s2_compose_security.py`.
+
+### S3. Agents API authentication and request payload validation
+- **What changed:** Added `validate_required_env()` on FastAPI startup and `__main__` in `async_main.py` to refuse starting if `INTERNAL_API_KEY` is unset. Added `verify_internal_key` FastAPI dependency using `secrets.compare_digest` on `X-Internal-Key` (returning HTTP 401 when missing or incorrect) on `/research` and `/general_chat`, keeping `/health` open. Added Pydantic constraints on `ResearchRequest` (`query` non-empty after strip, `<= 1000` chars) and `GeneralChatRequest` (`query` non-empty after strip, `<= 4000` chars, `history <= 20` items), plus `ALLOWED_CHAT_MODELS` allowlist enforcement (default `llama3.1:8b`, HTTP 400 otherwise). Updated `streamlit_app.py` `trigger_research` and `trigger_general_ai` to send `X-Internal-Key` and populate the model selector from `ALLOWED_CHAT_MODELS`. Passed `INTERNAL_API_KEY` and `ALLOWED_CHAT_MODELS` in compose files.
+- **Files touched:** `async_main.py`, `streamlit_app.py`, `docker-compose.optimized.yml`, `docker-compose.yml`.
+- **Tests:** `tests/test_s3_api_auth_and_validation.py`.
+
+### S4. Secure cookie sessions with expiration and hashed storage
+- **What changed:** Removed all session usage of `st.query_params["session"]` from `streamlit_app.py`. Implemented `st.context.cookies` reading paired with a minimal JS cookie setter/clearer via `streamlit.components.v1.html` setting `Secure; SameSite=Strict` (`sentinelarc_session`), and pinned `streamlit==1.58.0` in `docker/requirements-streamlit.txt`. Added `expires_at` (with automatic `PRAGMA table_info` migration) and `SchemaMigration` (`schema_migrations` table) to `src/database.py`, including one-time migration `s4_purge_plaintext_sessions_v1` that wipes all legacy rows in `user_sessions`. Updated `src/session_utils.py` to store `SHA-256(token)` instead of raw tokens, enforce 7-day TTL for "Keep me signed in" and 12-hour TTL otherwise, delete expired sessions on `verify_session`, and delete sessions on logout while clearing the browser cookie.
+- **Files touched:** `src/database.py`, `src/session_utils.py`, `streamlit_app.py`, `docker/requirements-streamlit.txt`.
+- **Tests:** `tests/test_s4_sessions.py`.
+
+### S5. Login lockout, registration validation & IP rate limiting, and mandatory passlib
+- **What changed:** Added `LoginAttempt` (`login_attempts`) and `RegistrationAttempt` (`registration_attempts`) tables to `src/database.py`, and changed `User.hash_password` to raise `RuntimeError` if `passlib` is unavailable instead of returning a `mock_...` string. Created `src/auth_utils.py` implementing 15-minute username lockout after 5 failed attempts within 15 minutes, identical error messages (`"Invalid username or password."`) for unknown usernames and wrong passwords, registration validation (username `^[A-Za-z0-9_.-]{3,30}$`, password `>= 8` chars), and IP-based registration rate limiting (max 3/hour using `X-Forwarded-For`, failing open when header is absent). Wired into `streamlit_app.py` login and registration forms.
+- **Files touched:** `src/database.py`, `src/auth_utils.py`, `streamlit_app.py`.
+- **Tests:** `tests/test_s5_auth_policy.py`.
+
+### S6. Default credentials removed and `.env.example` added
+- **What changed:** Replaced hardcoded `synapse123` credentials across `docker-compose.optimized.yml`, `docker-compose.yml`, `async_main.py`, `k8s/`, and `docs/ENVIRONMENT_VARIABLES.md` with environment variables / Kubernetes `Secret` references (`k8s/secret.example.yaml`). Required `RABBITMQ_URL` explicitly in `async_main.initialize_system()`. Added `.env.example` with placeholder values and updated `docs/ENVIRONMENT_VARIABLES.md`.
+- **Files touched:** `docker-compose.optimized.yml`, `docker-compose.yml`, `async_main.py`, `k8s/configmap.yaml`, `k8s/secret.example.yaml`, `k8s/rabbitmq-deployment.yaml`, `k8s/agents-deployment.yaml`, `k8s/primary-server-deployment.yaml`, `k8s/filesystem-server-deployment.yaml`, `.env.example`, `docs/ENVIRONMENT_VARIABLES.md`.
+- **Tests:** `tests/test_s6_no_default_credentials.py`.
+
+### S7. Caddy security headers
+- **What changed:** Added `Strict-Transport-Security`, `X-Content-Type-Options "nosniff"`, `Referrer-Policy "no-referrer"`, and `X-Frame-Options "DENY"` headers in `Caddyfile` while preserving `reverse_proxy synapse-streamlit:8501` WebSocket proxying.
+- **Files touched:** `Caddyfile`.
+- **Tests:** `tests/test_s7_caddy.py`.
+
+---
+
+## Part 2 — Logic Bugs
+
+### L1. Never assign orphaned reports to user 1
+- **What changed:** Updated `AsyncFileSaveAgent._persist_db_record` with `_parse_valid_user_id` so invalid, non-positive, boolean, or missing `user_id` values log an error, skip SQLite insertion, return `False`, and cause `_save_file_securely` to emit a failure `STATUS_UPDATE` instead of registering the report under user 1.
+- **Files touched:** `src/agents/async_file_save_agent.py`.
+- **Tests:** `tests/test_l1_orphaned_reports.py`.
+
+### L2. Ignore unknown or missing `task_id`s instead of auto-creating workflows
+- **What changed:** Replaced `_get_or_create_workflow` in `AsyncOrchestratorAgent` result, failure, and completion handlers with `_get_workflow`, which ignores unknown/missing `task_id`s with a warning instead of creating `user_id=0` empty-query workflows. Updated `get_workflow_status` to return `status: "unknown"` without mutating `active_workflows`.
+- **Files touched:** `src/agents/async_orchestrator.py`.
+- **Tests:** `tests/test_l2_unknown_task_id.py`.
+
+### L3. Persisted `workflows` table, stage watchdog timeouts, and fallback reports on any failure
+- **What changed:** Added `Workflow` (`workflows`) model to `src/database.py` (`task_id`, `user_id`, `query`, `status`, `stage`, `error`, `created_at`, `updated_at`) and shared `build_fallback_report()` in `src/fallback.py` (reused by both `AsyncSynthesisAgent` and `AsyncOrchestratorAgent`). Updated `AsyncOrchestratorAgent` to persist every stage transition, run `check_stage_timeouts()` from `periodic_task()` with env-configurable per-stage timeouts (`STAGE_TIMEOUT_SEARCH=30`, `STAGE_TIMEOUT_EXTRACTION=90`, `STAGE_TIMEOUT_FACT_CHECK=90`, `STAGE_TIMEOUT_SYNTHESIS=120`, `STAGE_TIMEOUT_SAVE=30`), handle failures/timeouts at any stage with `failed`/`timed_out` status + reason + fallback report persistence without overwriting terminal error statuses when fallback saves finish, and propagate `task_id` on worker error statuses across all worker agents.
+- **Files touched:** `src/database.py`, `src/fallback.py`, `src/agents/async_orchestrator.py`, `src/agents/async_synthesis_agent.py`, `src/agents/async_search_agent.py`, `src/agents/async_extraction_agent.py`, `src/agents/async_fact_checker_agent.py`, `src/agents/async_file_save_agent.py`.
+- **Tests:** `tests/test_l3_workflows_watchdog.py`.
+
+### L4. Drive Streamlit stepper from persisted `workflows` table
+- **What changed:** Replaced time-based stage estimation and `.flag` file polling in `streamlit_app.py` with `get_workflow_progress`, `get_active_in_progress_workflow`, and `compute_stepper_state` backed by the `workflows` table. Polling stops immediately on any terminal status (`completed`, `failed`, `timed_out`, `cancelled`), and failures/timeouts display their persisted `error` reason.
+- **Files touched:** `streamlit_app.py`.
+- **Tests:** `tests/test_l4_ui_stepper.py`.
+
+### L5. Stop button cancels workflow in backend
+- **What changed:** Added `cancel_workflow(user_id, task_id)` in `streamlit_app.py` (wired to the Stop Search button) to mark the user's workflow `cancelled` in SQLite. Updated `AsyncOrchestratorAgent` with `_is_task_cancelled(task_id)` checked in `_handle_status_update`, `_handle_data_submission`, and `check_stage_timeouts` so further messages for cancelled tasks are dropped cleanly.
+- **Files touched:** `streamlit_app.py`, `src/agents/async_orchestrator.py`.
+- **Tests:** `tests/test_l5_cancel_workflow.py`.
+
+### L6. No default confidence when nothing was verified
+- **What changed:** Removed fake synthetic premise/hypothesis fallback pairs and the `0.85` default in `AsyncFactCheckerAgent` (`overall_confidence=None`, `consensus_status="UNVERIFIED"` when no claims/evidence are evaluated). Updated `AsyncOrchestratorAgent._handle_fact_check_results` to avoid defaulting to `0.85` or crashing on `None`. Updated `AsyncSynthesisAgent._build_consensus_banner` to avoid defaulting to `0.88` and render an explicit `UNVERIFIED` / `Unverified` banner when confidence is `None` or fact-check data is empty.
+- **Files touched:** `src/agents/async_fact_checker_agent.py`, `src/agents/async_orchestrator.py`, `src/agents/async_synthesis_agent.py`.
+- **Tests:** `tests/test_l6_no_default_confidence.py`.
+
+### L7. Contested consensus penalty only lowers scores
+- **What changed:** Changed `max(0.60, avg_confidence - 0.08)` to `max(0.0, avg_confidence - 0.08)` in `src/agents/async_fact_checker_agent.py` so contested consensus never inflates low confidence scores.
+- **Files touched:** `src/agents/async_fact_checker_agent.py`.
+- **Tests:** `tests/test_l7_confidence_penalty.py`.
+
+### L8. Enforce cache TTLs and reject empty, degraded, and fallback cache entries
+- **What changed:** Added shared `utc_timestamp_str()`, `get_cache_ttl_hours()`, and `is_cache_fresh()` helpers in `src/database.py`. Updated `search_cache` (`SEARCH_CACHE_TTL_HOURS=24`, rejecting empty or degraded/error-tainted results), `document_cache` (`DOC_CACHE_TTL_HOURS=24`, schema auto-upgrade, rejecting fallback/unsuccessful extractions), `fact_check_cache` (`FACT_CACHE_TTL_HOURS=24`, skipping heuristic fallback entries), and `synthesis_cache` (`SYNTHESIS_CACHE_TTL_HOURS=24`, rejecting empty, fallback, or error reports).
+- **Files touched:** `src/database.py`, `src/agents/async_search_agent.py`, `src/agents/async_extraction_agent.py`, `src/agents/async_fact_checker_agent.py`, `src/agents/async_synthesis_agent.py`.
+- **Tests:** `tests/test_l8_cache_ttls.py`.
+
+### L9. Merge and dedupe search results on low-confidence retry
+- **What changed:** Added `_normalize_doi`, `_normalize_title`, and `_merge_and_dedupe_papers` in `AsyncOrchestratorAgent` and updated `_handle_search_results` to merge and deduplicate across retry rounds by normalized DOI (with normalized-title fallback) instead of overwriting round 1 results.
+- **Files touched:** `src/agents/async_orchestrator.py`.
+- **Tests:** `tests/test_l9_search_retry_merge.py`.
+
+### L10. Disambiguate report filenames to prevent same-second overwrites
+- **What changed:** Appended sanitized `task_id` and a short UUID suffix (`uuid.uuid4().hex[:6]`) to generated filenames in `AsyncFileSaveAgent._save_file_securely`.
+- **Files touched:** `src/agents/async_file_save_agent.py`.
+- **Tests:** `tests/test_l10_report_filenames.py`.
+
+### L11. Read query from `.meta.json` sidecar during disk backfill
+- **What changed:** Extracted `_backfill_reports_from_disk(user_id, reports_dir)` at module level in `streamlit_app.py`, reading `query` from the companion `.meta.json` sidecar and falling back to `"(unknown query)"` instead of `last_query`.
+- **Files touched:** `streamlit_app.py`.
+- **Tests:** `tests/test_l11_backfill_sidecar.py`.
+
+### L12. Async Groq calls, threaded PyPDF2 parsing, and 20 MB PDF download cap
+- **What changed:** Converted Groq calls in `AsyncSearchAgent` (HyDE & rerank) and `AsyncFactCheckerAgent` (NLI) from sync `Groq` to `AsyncGroq`. Split `AsyncExtractionAgent._fetch_pdf_text_async` into streamed download (`_download_pdf_bytes_sync` checking `Content-Length` and aborting streams above `MAX_PDF_BYTES` = 20 MB) and threaded PyPDF2 extraction (`_extract_pdf_text_sync`), both executed via `asyncio.to_thread`.
+- **Files touched:** `src/agents/async_search_agent.py`, `src/agents/async_fact_checker_agent.py`, `src/agents/async_extraction_agent.py`.
+- **Tests:** `tests/test_l12_async_and_pdf_cap.py`.
+
+### L13. HTML escaping and safe Markdown rendering in HTML export
+- **What changed:** Escaped `query`, `timestamp_str`, and `task_id` via `html.escape(..., quote=True)` in `AsyncFileSaveAgent._generate_html_report`, switched to `MarkdownIt("commonmark", {"html": False})` (with HTML escaping in the fallback renderer too), and declared `markdown-it-py>=3.0.0` in `docker/requirements-agents.txt` and `requirements.txt`.
+- **Files touched:** `src/agents/async_file_save_agent.py`, `docker/requirements-agents.txt`, `requirements.txt`.
+- **Tests:** `tests/test_l13_html_escaping.py`.
+
+### L14. Prune failed, cancelled, and timed-out workflows older than 1 hour
+- **What changed:** Updated `AsyncOrchestratorAgent._prune_old_workflows` (and invoked it from `periodic_task`) to remove `failed`, `cancelled`, and `timed_out` workflows older than 1 hour, and prune excess terminal workflows above `max_workflows`.
+- **Files touched:** `src/agents/async_orchestrator.py`.
+- **Tests:** `tests/test_l14_prune_workflows.py`.
+
+### L15. Per-user and global workflow concurrency & hourly rate limits
+- **What changed:** Added synchronous `register_workflow()` on `AsyncOrchestratorAgent` and `check_workflow_limits()` on `/research` in `async_main.py` enforcing per-user concurrent limit (`MAX_USER_CONCURRENT_WORKFLOWS`, default `1`), per-user hourly limit (`MAX_USER_WORKFLOWS_PER_HOUR`, default `10`), and global concurrent workflow cap (`MAX_CONCURRENT_WORKFLOWS`, default `3`), returning HTTP 429 with a clear rejection reason surfaced by `streamlit_app.trigger_research`.
+- **Files touched:** `src/database.py`, `src/agents/async_orchestrator.py`, `async_main.py`, `streamlit_app.py`.
+- **Tests:** `tests/test_l15_load_limits.py`.
+
+---
+
+## Part 3 — Additional Tests, Hardening & CI
+
+- **Orchestrator State Machine (`tests/test_p3_orchestrator_state_machine.py`):** End-to-end happy path across all 6 agents via `FakeMessageBus`, plus failure and timeout injection at every stage (`search`, `extraction`, `fact_check`, `synthesis`, `save`) verifying terminal DB status and fallback report generation.
+- **Multi-Tenant Isolation (`streamlit_app.py`, `tests/test_p3_multi_tenant_isolation.py`):** Fixed `delete_report` so it never unlinks files when the DB ownership check fails and restricts deletions/reads (`read_report(..., user_id=...)`) to the owning user's directory; verified user A cannot list, read, or delete user B's reports.
+- **Filesystem Security (`src/mcp_servers/fastapi_filesystem_server.py`, `tests/test_p3_filesystem_security.py`):** Updated `list_directory` to exclude symlinks and verified `../`, absolute paths, and symlink escapes are rejected on every `/tools/*` endpoint.
+- **Auth Coverage (`tests/test_s3_api_auth_and_validation.py`, `tests/test_s4_sessions.py`, `tests/test_s5_auth_policy.py`):** Covers lockout, expired sessions, registration rate limiting, missing/incorrect `X-Internal-Key` → 401, and `ALLOWED_CHAT_MODELS`.
+- **Report Quality Validator (`src/quality.py`, `tests/test_p3_quality_validator.py`):** Implemented pure `validate_report_quality()` verifying sections, citation URL syntax, source DOI grounding, source count / fallback marking, and confidence banner consistency.
+- **CI Pipeline (`.github/workflows/deploy.yml`):** Added `requirements-dev.txt` installation and `pytest -q --cov=src --cov=async_main` to `lint-and-test`, gating `deploy-to-oracle-cloud` (`needs: lint-and-test`).

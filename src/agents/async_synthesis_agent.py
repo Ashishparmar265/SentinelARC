@@ -26,18 +26,14 @@ import hashlib
 from typing import Dict, List, Any, Optional
 from groq import AsyncGroq
 from .async_base_agent import AsyncBaseAgent
+from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
+from ..fallback import build_fallback_report
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload,
     DataSubmitPayload, LogBroadcastPayload
 )
 
 logger = logging.getLogger(__name__)
-
-DB_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "output",
-    "sentinelarc.db"
-)
 
 
 class AsyncSynthesisAgent(AsyncBaseAgent):
@@ -60,8 +56,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     def _init_synthesis_cache(self):
         """Initialize SQLite report synthesis cache table."""
         try:
-            os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-            with sqlite3.connect(DB_PATH, timeout=10.0) as conn:
+            with sqlite3.connect(get_sqlite_path(), timeout=10.0) as conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS synthesis_cache (
                         query_hash TEXT PRIMARY KEY,
@@ -77,34 +72,64 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             logger.warning(f"[{self.agent_id}] Could not initialize synthesis_cache table: {e}")
 
     def _check_synthesis_cache(self, query_hash: str) -> Optional[Dict[str, Any]]:
-        """Look up existing synthesis report in SQLite cache."""
+        """Look up existing synthesis report in SQLite cache enforcing TTL and non-empty content."""
         try:
-            with sqlite3.connect(DB_PATH, timeout=5.0) as conn:
+            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT report_content, word_count, sources_count FROM synthesis_cache WHERE query_hash = ?",
+                    "SELECT report_content, word_count, sources_count, cached_at FROM synthesis_cache WHERE query_hash = ?",
                     (query_hash,)
                 )
                 row = cursor.fetchone()
                 if row:
-                    return {
-                        "report_content": row[0],
-                        "word_count": row[1],
-                        "sources_count": row[2]
-                    }
+                    ttl_hours = get_cache_ttl_hours("SYNTHESIS_CACHE_TTL_HOURS", 24.0)
+                    content = row[0] or ""
+                    if (
+                        content.strip()
+                        and not self._is_fallback_or_error_report(content)
+                        and is_cache_fresh(row[3], ttl_hours)
+                    ):
+                        return {
+                            "report_content": content,
+                            "word_count": row[1],
+                            "sources_count": row[2]
+                        }
+                    conn.execute("DELETE FROM synthesis_cache WHERE query_hash = ?", (query_hash,))
+                    conn.commit()
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Synthesis cache lookup error: {e}")
         return None
 
-    def _save_synthesis_cache(self, query_hash: str, query: str, content: str, word_count: int, sources_count: int):
-        """Save synthesized report to SQLite cache."""
+    @staticmethod
+    def _is_fallback_or_error_report(content: str) -> bool:
+        if not content or not content.strip():
+            return True
+        markers = (
+            "LLM synthesis endpoints temporarily reached capacity",
+            "SentinelARC Deterministic Academic Survey Fallback",
+            "Synthesis encountered an error",
+        )
+        return any(m in content for m in markers)
+
+    def _save_synthesis_cache(
+        self,
+        query_hash: str,
+        query: str,
+        content: str,
+        word_count: int,
+        sources_count: int,
+        is_fallback: bool = False,
+    ):
+        """Save non-empty, non-fallback synthesized report to SQLite cache."""
+        if is_fallback or self._is_fallback_or_error_report(content):
+            return
         try:
-            with sqlite3.connect(DB_PATH, timeout=5.0) as conn:
+            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 conn.execute(
                     """INSERT OR REPLACE INTO synthesis_cache 
-                       (query_hash, query, report_content, word_count, sources_count)
-                       VALUES (?, ?, ?, ?, ?)""",
-                    (query_hash, query, content, word_count, sources_count)
+                       (query_hash, query, report_content, word_count, sources_count, cached_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (query_hash, query, content, word_count, sources_count, utc_timestamp_str())
                 )
                 conn.commit()
         except Exception as e:
@@ -133,8 +158,13 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             else:
                 logger.warning(f"[{self.agent_id}] Unknown task type: {payload.task_type}")
         except Exception as e:
+            task_id = None
+            try:
+                task_id = message.payload.get("task_data", {}).get("task_id")
+            except Exception:
+                pass
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
-            await self._send_error_status(str(e))
+            await self._send_error_status(str(e), task_id)
 
     async def _synthesize_research_report(self, task_data: Dict[str, Any], task_id: str = None):
         """Synthesize research findings into a 5-part literature survey."""
@@ -255,6 +285,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
 
             groq_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
             llm_report = ""
+            used_fallback = False
 
             try:
                 response = await self.groq_client.chat.completions.create(
@@ -283,6 +314,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
                 except Exception as fallback_err:
                     logger.error(f"[{self.agent_id}] All LLMs failed ({fallback_err}). Compiling structured fallback report.")
                     llm_report = self._build_deterministic_report(query, successful)
+                    used_fallback = True
 
             # Combine Consensus Banner + Comparative Matrix + Synthesized Review
             full_report = self._assemble_final_document(
@@ -295,8 +327,15 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             word_count = len(full_report.split())
             logger.info(f"[{self.agent_id}] 🎓 Synthesis complete: {word_count} words generated across {len(successful)} sources.")
             
-            # Save to SQLite synthesis cache
-            self._save_synthesis_cache(cache_key, query, full_report, word_count, len(successful))
+            # Save to SQLite synthesis cache (never cache empty/fallback/error reports)
+            self._save_synthesis_cache(
+                cache_key,
+                query,
+                full_report,
+                word_count,
+                len(successful),
+                is_fallback=used_fallback or (len(successful) == 0),
+            )
 
             await self._send_status_update("synthesis_complete", 100.0, task_id)
             await self._deliver_synthesis_report(full_report, word_count, len(successful), query, task_id)
@@ -309,20 +348,37 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     def _build_consensus_banner(self, fact_check_results: Dict[str, Any]) -> str:
         """Construct an executive scholarly verification and consensus callout banner."""
         if not fact_check_results:
-            return ""
+            return (
+                "> [!NOTE]\n"
+                "> ### 🛡️ Scholarly Verification & Scientific Consensus Banner\n"
+                "> - **Scientific Status:** ⚪ **UNVERIFIED** — *No fact-checking evidence was collected for this report.*\n"
+                "> - **Epistemic Confidence:** **Unverified** (No verifiable evidence or claims evaluated)\n"
+                "> - **Empirical Verification:** **0/0 assertions entailed** (0 quantitative benchmarks anchored)\n\n"
+            )
 
         consensus = fact_check_results.get("consensus", {})
         summary = fact_check_results.get("summary", {})
-        
-        status = consensus.get("status", "CONSENSUS")
-        notes = consensus.get("notes", "Empirical findings verified across academic literature.")
-        debates = consensus.get("scientific_debates", [])
-        
-        conf = summary.get("overall_confidence", 0.88)
-        conf_pct = int(conf * 100) if conf <= 1.0 else int(conf)
+
+        conf = summary.get("overall_confidence")
         entailed = summary.get("entailed_claims", summary.get("valid_claims", 0))
         total = summary.get("total_claims", entailed)
         num_verified = summary.get("numerical_verified", entailed)
+        debates = consensus.get("scientific_debates", [])
+
+        if conf is None or str(consensus.get("status", "")).upper() == "UNVERIFIED":
+            notes = consensus.get("notes") or "No verifiable evidence or claims evaluated."
+            banner_lines = [
+                "> [!NOTE]",
+                "> ### 🛡️ Scholarly Verification & Scientific Consensus Banner",
+                f"> - **Scientific Status:** ⚪ **UNVERIFIED** — *{notes}*",
+                "> - **Epistemic Confidence:** **Unverified** (No verifiable claims evaluated)",
+                f"> - **Empirical Verification:** **{entailed}/{total} assertions entailed** ({num_verified} quantitative benchmarks anchored)",
+            ]
+            return "\n".join(banner_lines) + "\n\n"
+
+        status = consensus.get("status", "CONSENSUS")
+        notes = consensus.get("notes", "Empirical findings verified across academic literature.")
+        conf_pct = int(round(conf * 100)) if conf <= 1.0 else int(round(conf))
 
         icon = "🟢" if "CONSENSUS" in status else ("🟠" if "DEBATE" in status else "🔵")
 
@@ -441,32 +497,11 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
 
     def _build_deterministic_report(self, query: str, sources: List[Dict[str, Any]]) -> str:
         """Deterministic fallback when all LLM inference endpoints fail."""
-        lines = [
-            f"# Research Synthesis: {query}\n\n",
-            "> ⚠️ **Notice:** LLM synthesis endpoints temporarily reached capacity. Generated via SentinelARC Deterministic Academic Survey Index.\n\n",
-            "## 1. 📌 Executive Summary & Key Takeaways\n",
-            f"This report synthesizes empirical research investigating **{query}** across indexed scholarly databases.\n\n",
-            "## 2. 🏆 Landmark Papers & Core Foundations\n"
-        ]
-        anchors = [s for s in sources if s.get("is_anchor")]
-        if anchors:
-            for a in anchors:
-                lines.append(f"- **[{a.get('title')}]({a.get('url', '#')})** [🏆 SEMINAL ANCHOR]: {a.get('abstract', '')[:400]}...\n\n")
-        else:
-            lines.append("Foundational paradigms established in literature reviewed below.\n\n")
-
-        lines.append("## 3. 📊 Methods Comparison & Proven Benchmarks\n")
-        for idx, s in enumerate(sources):
-            title = s.get("title", f"Source {idx+1}")
-            url = s.get("url", "#")
-            text = (s.get("content") or s.get("abstract") or "No text available.")[:600]
-            lines.append(f"### {idx+1}. [{title}]({url})\n{text}...\n\n")
-
-        lines.append("## 4. ⚖️ Key Debates, Trade-Offs & Disagreements\n")
-        lines.append("Trade-offs in empirical performance, computational overhead, and real-world robustness are highlighted across comparative studies.\n\n")
-        lines.append("## 5. 🚀 Future Directions & Real-World Challenges\n")
-        lines.append("Key frontiers include edge deployment optimization, latency bounds, and cross-dataset generalization.\n\n")
-        return "".join(lines)
+        return build_fallback_report(
+            query=query,
+            sources=sources,
+            reason="LLM synthesis endpoints temporarily reached capacity.",
+        )
 
     async def _deliver_synthesis_report(
         self, 

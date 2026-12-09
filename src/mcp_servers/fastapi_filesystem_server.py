@@ -225,8 +225,8 @@ def create_filesystem_app() -> FastAPI:
             pattern = params.pattern or "*"
             iterator = target_dir.rglob(pattern) if params.recursive else target_dir.glob(pattern)
             for entry in iterator:
-                # Skip temporary files
-                if entry.name.startswith(".tmp_"):
+                # Skip temporary files and symlinks that could escape allowed roots
+                if entry.name.startswith(".tmp_") or entry.is_symlink() or not _is_path_allowed(str(entry)):
                     continue
                 try:
                     stat = entry.stat()

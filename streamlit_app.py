@@ -5,20 +5,178 @@ import json
 import time
 from io import BytesIO
 from typing import Dict, List, Optional, Any
-from datetime import datetime
+from datetime import datetime, timezone
+from urllib.parse import quote
+import uuid
 
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
-from src.database import SessionLocal, User, Report, init_db
-from src.session_utils import create_session, verify_session, delete_session
+from src.database import SessionLocal, User, Report, Workflow, init_db
+from src.auth_utils import authenticate_user, extract_client_ip, register_user
+from src.session_utils import (
+    create_session,
+    verify_session,
+    delete_session,
+    REMEMBER_ME_TTL_SECONDS,
+    DEFAULT_SESSION_TTL_SECONDS,
+)
 
 # Initialize database tables
 init_db()
 
 API_URL = os.getenv("SYNAPSE_API_URL", "http://localhost:8000")
 REPORTS_DIR = Path("output/reports")
+SESSION_COOKIE_NAME = "sentinelarc_session"
+
+STAGE_ORDER = ["search", "extraction", "fact_check", "synthesis", "save"]
+STAGE_LABELS = {
+    "search": "Semantic Query Expansion & Multi-Source Search",
+    "extraction": "Document Stream Extraction & Paywall Bypass",
+    "fact_check": "Cross-Verification & Fact-Checking with DOIs",
+    "synthesis": "Literature Synthesis",
+    "save": "Atomic Persistence & Report Export",
+    "completed": "Completed",
+}
+TERMINAL_STATUSES = {"completed", "failed", "timed_out", "cancelled"}
+
+
+def compute_stepper_state(stage: Optional[str], status: Optional[str]) -> Dict[str, Any]:
+    """Compute stepper CSS classes and polling state from persisted workflow stage and status."""
+    norm_status = (status or "in_progress").lower()
+    norm_stage = (stage or "search").lower()
+    is_terminal = norm_status in TERMINAL_STATUSES
+
+    if norm_stage == "completed" or norm_status == "completed":
+        return {
+            "active_index": len(STAGE_ORDER) - 1,
+            "step_classes": ["step-done"] * len(STAGE_ORDER),
+            "stage_label": STAGE_LABELS["completed"],
+            "is_terminal": True,
+            "should_poll": False,
+        }
+
+    try:
+        idx = STAGE_ORDER.index(norm_stage)
+    except ValueError:
+        idx = 0
+
+    step_classes = []
+    for i in range(len(STAGE_ORDER)):
+        if i < idx:
+            step_classes.append("step-done")
+        elif i == idx:
+            step_classes.append("step-active" if norm_status == "in_progress" else "step-pending")
+        else:
+            step_classes.append("step-pending")
+
+    return {
+        "active_index": idx,
+        "step_classes": step_classes,
+        "stage_label": STAGE_LABELS.get(norm_stage, norm_stage.title()),
+        "is_terminal": is_terminal,
+        "should_poll": norm_status == "in_progress",
+    }
+
+
+def get_workflow_progress(user_id: int, task_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Fetch persisted workflow stage, status, and error scoped to user_id."""
+    if not user_id:
+        return None
+    db = SessionLocal()
+    try:
+        q = db.query(Workflow).filter(Workflow.user_id == user_id)
+        if task_id:
+            q = q.filter(Workflow.task_id == task_id)
+        else:
+            q = q.order_by(Workflow.created_at.desc())
+        row = q.first()
+        if not row:
+            return None
+        return {
+            "task_id": row.task_id,
+            "user_id": row.user_id,
+            "query": row.query,
+            "status": row.status,
+            "stage": row.stage,
+            "error": row.error,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+    finally:
+        db.close()
+
+
+def get_active_in_progress_workflow(user_id: int) -> Optional[Dict[str, Any]]:
+    """Return the latest in_progress workflow for user_id, if any."""
+    if not user_id:
+        return None
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(Workflow)
+            .filter(Workflow.user_id == user_id, Workflow.status == "in_progress")
+            .order_by(Workflow.created_at.desc())
+            .first()
+        )
+        if not row:
+            return None
+        return {
+            "task_id": row.task_id,
+            "status": row.status,
+            "stage": row.stage,
+            "error": row.error,
+            "created_at": row.created_at,
+        }
+    finally:
+        db.close()
+
+
+def get_session_cookie() -> Optional[str]:
+    """Read the session token cookie from Streamlit request context."""
+    try:
+        cookies = getattr(st.context, "cookies", None)
+        if cookies:
+            return cookies.get(SESSION_COOKIE_NAME)
+    except Exception:
+        pass
+    return None
+
+
+def build_set_session_cookie_html(token: str, max_age: int) -> str:
+    """Build minimal JS snippet setting a Secure, SameSite=Strict session cookie."""
+    encoded = quote(token, safe="")
+    cookie_val = (
+        f"{SESSION_COOKIE_NAME}={encoded}; Path=/; Max-Age={int(max_age)}; "
+        f"Secure; SameSite=Strict"
+    )
+    return (
+        "<script>(function(){"
+        f"var c = {json.dumps(cookie_val)};"
+        "try{window.parent.document.cookie=c;}catch(e){document.cookie=c;}"
+        "})();</script>"
+    )
+
+
+def build_clear_session_cookie_html() -> str:
+    """Build minimal JS snippet clearing the session cookie."""
+    cookie_val = (
+        f"{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; "
+        f"Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; SameSite=Strict"
+    )
+    return (
+        "<script>(function(){"
+        f"var c = {json.dumps(cookie_val)};"
+        "try{window.parent.document.cookie=c;}catch(e){document.cookie=c;}"
+        "})();</script>"
+    )
+
+
+def _flush_pending_cookie_script():
+    html_snippet = st.session_state.pop("_pending_cookie_html", None)
+    if html_snippet:
+        components.html(html_snippet, height=0, width=0)
 
 
 def show_login_page():
@@ -76,31 +234,28 @@ def show_login_page():
                     if not username or not password:
                         st.error("Please enter both username and password.")
                     else:
-                        db = SessionLocal()
-                        user = db.query(User).filter(User.username == username).first()
-                        db.close()
-                        if user and user.verify_password(password):
+                        user_info, auth_error = authenticate_user(username, password)
+                        if user_info:
                             # Completely clear previous user's session state to prevent cross-account data leaks
                             for k in list(st.session_state.keys()):
                                 del st.session_state[k]
-                                
+
                             st.session_state["authenticated"] = True
-                            st.session_state["user_id"] = user.id
-                            st.session_state["username"] = user.username
-                            st.session_state["_authenticated_user_id"] = user.id
+                            st.session_state["user_id"] = user_info["id"]
+                            st.session_state["username"] = user_info["username"]
+                            st.session_state["_authenticated_user_id"] = user_info["id"]
                             st.session_state["chat_history"] = []
                             st.session_state["shown_reports"] = set()
-                            
-                            if remember_me:
-                                token = create_session(user.id)
-                                st.query_params["session"] = token
-                            else:
-                                st.query_params.clear()
-                                
+
+                            token = create_session(user_info["id"], remember_me=remember_me)
+                            max_age = REMEMBER_ME_TTL_SECONDS if remember_me else DEFAULT_SESSION_TTL_SECONDS
+                            st.session_state["session_token"] = token
+                            st.session_state["_pending_cookie_html"] = build_set_session_cookie_html(token, max_age)
+
                             st.toast("👋 Welcome back to SentinelARC!")
                             st.rerun()
                         else:
-                            st.error("Invalid username or password.")
+                            st.error(auth_error or "Invalid username or password.")
                             
         with tab_register:
             with st.form("register_form"):
@@ -112,28 +267,65 @@ def show_login_page():
                     if not reg_username or not reg_password:
                         st.error("Please fill out all fields.")
                     else:
-                        db = SessionLocal()
-                        existing = db.query(User).filter(User.username == reg_username).first()
-                        if existing:
-                            st.error("Username already taken. Please choose another.")
+                        try:
+                            headers = getattr(st.context, "headers", None)
+                        except Exception:
+                            headers = None
+                        client_ip = extract_client_ip(headers)
+                        ok, msg = register_user(reg_username, reg_password, client_ip=client_ip)
+                        if ok:
+                            st.success(msg)
                         else:
-                            new_user = User(
-                                username=reg_username, 
-                                password_hash=User.hash_password(reg_password)
-                            )
-                            db.add(new_user)
-                            db.commit()
-                            db.refresh(new_user)
-                            st.success("Account created successfully! Please sign in.")
-                        db.close()
+                            st.error(msg)
+
+
+def cancel_workflow(user_id: int, task_id: Optional[str] = None) -> bool:
+    """Mark an active workflow as cancelled in the database (scoped to user_id)."""
+    if not user_id:
+        return False
+    db = SessionLocal()
+    try:
+        q = db.query(Workflow).filter(Workflow.user_id == user_id)
+        if task_id:
+            q = q.filter(Workflow.task_id == task_id)
+        else:
+            q = q.filter(Workflow.status == "in_progress").order_by(Workflow.created_at.desc())
+        row = q.first()
+        if not row:
+            return False
+        if row.status not in TERMINAL_STATUSES:
+            row.status = "cancelled"
+            row.stage = "cancelled"
+            row.error = "Cancelled by user"
+            row.updated_at = datetime.now(timezone.utc)
+            db.commit()
+        return True
+    finally:
+        db.close()
+
+
+def _internal_api_headers() -> Dict[str, str]:
+    api_key = os.getenv("INTERNAL_API_KEY", "").strip()
+    return {"X-Internal-Key": api_key} if api_key else {}
 
 
 def trigger_research(query: str, user_id: int) -> dict:
     """Call the FastAPI /research endpoint."""
-    task_id = f"task_{user_id}_{int(time.time())}"
+    task_id = f"task_{user_id}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     payload = {"query": query, "user_id": user_id, "task_id": task_id}
-    resp = requests.post(f"{API_URL}/research", json=payload, timeout=(5, None))
-    resp.raise_for_status()
+    resp = requests.post(
+        f"{API_URL}/research",
+        json=payload,
+        headers=_internal_api_headers(),
+        timeout=(5, None),
+    )
+    if resp.status_code >= 400:
+        detail = None
+        try:
+            detail = resp.json().get("detail")
+        except Exception:
+            detail = resp.text or f"HTTP {resp.status_code}"
+        raise RuntimeError(detail or f"Research request rejected (HTTP {resp.status_code})")
     return resp.json()
 
 
@@ -145,7 +337,13 @@ def trigger_general_ai(query: str, model: str, chat_history: list, user_id: int)
         "history": chat_history,
         "user_id": user_id
     }
-    with requests.post(f"{API_URL}/general_chat", json=payload, stream=True, timeout=(10, None)) as resp:
+    with requests.post(
+        f"{API_URL}/general_chat",
+        json=payload,
+        headers=_internal_api_headers(),
+        stream=True,
+        timeout=(10, None),
+    ) as resp:
         resp.raise_for_status()
         for chunk in resp.iter_content(chunk_size=None, decode_unicode=True):
             if chunk:
@@ -169,9 +367,33 @@ def list_reports(user_id: int):
     return files
 
 
-def read_report(path: Path) -> str:
+def list_user_reports_from_db(user_id: int):
+    """Return report metadata tuples from SQLite strictly scoped to user_id."""
+    if not user_id:
+        return []
+    db = SessionLocal()
     try:
-        return path.read_text(encoding="utf-8")
+        rows = (
+            db.query(Report)
+            .filter(Report.user_id == user_id)
+            .order_by(Report.created_at.asc())
+            .all()
+        )
+        return [(r.id, r.query, r.file_path, r.created_at) for r in rows]
+    finally:
+        db.close()
+
+
+def read_report(path: Path, user_id: Optional[int] = None, reports_dir: Path = REPORTS_DIR) -> str:
+    try:
+        resolved = Path(path).resolve()
+        if user_id is not None:
+            user_root = (reports_dir / str(user_id)).resolve()
+            if not resolved.is_relative_to(user_root):
+                raise PermissionError("Access denied: report does not belong to the active user.")
+        return resolved.read_text(encoding="utf-8")
+    except PermissionError:
+        raise
     except Exception as e:
         return f"Failed to read report: {e}"
 
@@ -301,27 +523,77 @@ def extract_summary_from_report(markdown_content: str) -> str:
     return markdown_content.strip()
 
 
-def delete_report(report_id: int, file_path: str, user_id: int):
-    """Delete report from SQLite database and associated files on disk."""
+def delete_report(
+    report_id: int,
+    file_path: str,
+    user_id: int,
+    reports_dir: Path = REPORTS_DIR,
+) -> bool:
+    """Delete report from SQLite database and associated files on disk ONLY if owned by user_id."""
+    if not user_id or not report_id:
+        return False
+
+    owned_file_path: Optional[str] = None
+    db = SessionLocal()
     try:
-        db = SessionLocal()
         rep = db.query(Report).filter(Report.id == report_id, Report.user_id == user_id).first()
-        if rep:
-            db.delete(rep)
-            db.commit()
-        db.close()
+        if not rep:
+            return False
+        owned_file_path = rep.file_path
+        db.delete(rep)
+        db.commit()
     except Exception as e:
         print(f"Error deleting report row: {e}")
+        return False
+    finally:
+        db.close()
 
-    # Remove associated files
-    p = Path(file_path)
+    # Remove associated files strictly within the owning user's report directory
+    user_root = (reports_dir / str(user_id)).resolve()
+    p = Path(owned_file_path)
     for ext in [".md", ".html", ".meta.json"]:
         target = p.with_suffix(ext)
-        if target.exists():
-            try:
-                target.unlink()
-            except OSError:
-                pass
+        try:
+            resolved_target = target.resolve()
+            if not resolved_target.is_relative_to(user_root):
+                continue
+            if resolved_target.exists():
+                resolved_target.unlink()
+        except OSError:
+            pass
+    return True
+
+
+def _backfill_reports_from_disk(user_id: int, reports_dir: Path = REPORTS_DIR) -> int:
+    """Scan on-disk report files for user_id and register any missing from DB using .meta.json sidecar."""
+    if not user_id:
+        return 0
+    user_dir = reports_dir / str(user_id)
+    if not user_dir.exists():
+        return 0
+    db = SessionLocal()
+    added = 0
+    try:
+        existing_paths = {r.file_path for r in db.query(Report).filter(Report.user_id == user_id).all()}
+        for f in user_dir.glob("research_report_*.md"):
+            fp = str(f)
+            if fp in existing_paths:
+                continue
+            query_val = "(unknown query)"
+            meta_file = f.with_suffix(".meta.json")
+            if meta_file.exists():
+                try:
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict) and isinstance(meta.get("query"), str) and meta["query"].strip():
+                        query_val = meta["query"].strip()
+                except Exception:
+                    pass
+            db.add(Report(user_id=user_id, file_path=fp, query=query_val))
+            added += 1
+        db.commit()
+    finally:
+        db.close()
+    return added
 
 
 def main():
@@ -332,24 +604,26 @@ def main():
         initial_sidebar_state="expanded"
     )
 
-    # Check for existing session token in query params
-    if not st.session_state.get("authenticated"):
-        session_token = st.query_params.get("session")
+    # Check for existing session token in request cookie
+    skip_cookie_once = st.session_state.pop("_skip_cookie_once", False)
+    if not st.session_state.get("authenticated") and not skip_cookie_once:
+        session_token = get_session_cookie()
         if session_token:
             user_info = verify_session(session_token)
             if user_info:
                 # Wipe any residual session state
                 for k in list(st.session_state.keys()):
-                    del st.session_state[k]
+                    if k != "_pending_cookie_html":
+                        del st.session_state[k]
                 st.session_state["authenticated"] = True
                 st.session_state["user_id"] = user_info["id"]
                 st.session_state["username"] = user_info["username"]
                 st.session_state["_authenticated_user_id"] = user_info["id"]
+                st.session_state["session_token"] = session_token
                 st.session_state["chat_history"] = []
                 st.session_state["shown_reports"] = set()
             else:
-                # Invalidate stale token from query params
-                st.query_params.clear()
+                st.session_state["_pending_cookie_html"] = build_clear_session_cookie_html()
 
     # Modern SaaS CSS Design
     st.markdown(
@@ -523,8 +797,11 @@ def main():
     )
 
     if not st.session_state.get("authenticated"):
+        _flush_pending_cookie_script()
         show_login_page()
         return
+
+    _flush_pending_cookie_script()
 
     user_id = st.session_state.get("user_id")
     username = st.session_state.get("username", "User")
@@ -543,37 +820,12 @@ def main():
         st.session_state["poll_count"] = 0
 
     # ── Database Helpers ────────────────────────────────────────────────
-    def _backfill_reports_from_disk(active_query="(Recovered — query unknown)"):
-        """Scan on-disk report files and register any that are not yet in the DB."""
-        user_dir = REPORTS_DIR / str(user_id)
-        if not user_dir.exists():
-            return
-        db = SessionLocal()
-        existing_paths = {r.file_path for r in db.query(Report).filter(Report.user_id == user_id).all()}
-        
-        for f in user_dir.glob("research_report_*.md"):
-            fp = str(f)
-            if fp not in existing_paths:
-                new_r = Report(user_id=user_id, file_path=fp, query=active_query)
-                db.add(new_r)
-        db.commit()
-        db.close()
-
-    if st.session_state.get("is_researching"):
-        _backfill_reports_from_disk(st.session_state.get("last_query", "(Recovered — query unknown)"))
-    elif not st.session_state.get("_backfilled"):
-        _backfill_reports_from_disk()
+    if st.session_state.get("is_researching") or not st.session_state.get("_backfilled"):
+        _backfill_reports_from_disk(user_id)
         st.session_state["_backfilled"] = True
 
     def _load_all_reports():
-        db = SessionLocal()
-        rows = (db.query(Report)
-                  .filter(Report.user_id == user_id)
-                  .order_by(Report.created_at.asc())
-                  .all())
-        result = [(r.id, r.query, r.file_path, r.created_at) for r in rows]
-        db.close()
-        return result
+        return list_user_reports_from_db(user_id)
 
     all_reports = _load_all_reports()
 
@@ -599,13 +851,14 @@ def main():
         with user_c2:
             st.markdown("<div style='padding-top: 10px;'>", unsafe_allow_html=True)
             if st.button("Sign Out", key="btn_signout", use_container_width=True):
-                session_token = st.query_params.get("session")
+                session_token = get_session_cookie() or st.session_state.get("session_token")
                 if session_token:
                     delete_session(session_token)
-                st.query_params.clear()
                 # Completely wipe all session state to prevent state leaking to next user
                 for k in list(st.session_state.keys()):
                     del st.session_state[k]
+                st.session_state["_pending_cookie_html"] = build_clear_session_cookie_html()
+                st.session_state["_skip_cookie_once"] = True
                 st.rerun()
             st.markdown("</div>", unsafe_allow_html=True)
 
@@ -678,9 +931,14 @@ def main():
                 st.rerun()
 
             if st.session_state.get("mode") == "General AI":
+                allowed_models = [
+                    m.strip()
+                    for m in os.getenv("ALLOWED_CHAT_MODELS", "llama3.1:8b").split(",")
+                    if m.strip()
+                ] or ["llama3.1:8b"]
                 st.session_state["ai_model"] = st.selectbox(
                     "**Model Selection**",
-                    ["llama3.1:8b", "mistral", "qwen2.5-coder"]
+                    allowed_models
                 )
             else:
                 st.caption("⚡ Swarm Pipeline: HyDE ➔ Multi-Source ➔ FactChecker ➔ Synthesis")
@@ -698,18 +956,12 @@ def main():
     if "shown_reports" not in st.session_state:
         st.session_state["shown_reports"] = {item.get("path") for item in st.session_state["chat_history"] if item.get("path")}
 
-    # Check for active task flag
-    task_file = f"output/active_task_{user_id}.flag"
-    if not st.session_state.get("is_researching") and os.path.exists(task_file):
-        task_time = os.path.getmtime(task_file)
-        search_is_done = any(os.path.exists(fpath) and os.path.getmtime(fpath) > task_time for _, _, fpath, _ in all_reports)
-        if search_is_done:
-            try:
-                os.remove(task_file)
-            except OSError:
-                pass
-        else:
+    # Check for active in_progress workflow in DB
+    if not st.session_state.get("is_researching"):
+        active_wf = get_active_in_progress_workflow(user_id)
+        if active_wf:
             st.session_state["is_researching"] = True
+            st.session_state["active_task_id"] = active_wf["task_id"]
             st.session_state["poll_count"] = 0
 
     # Detect newly saved reports
@@ -721,16 +973,22 @@ def main():
             st.session_state["shown_reports"].add(fpath)
             new_report_found = True
             if st.session_state.get("is_researching"):
-                st.session_state["is_researching"] = False
-                if os.path.exists(task_file):
-                    try:
-                        os.remove(task_file)
-                    except OSError:
-                        pass
-                st.toast("🎉 Research complete! Synthesized report loaded below.")
+                wf = get_workflow_progress(user_id, st.session_state.get("active_task_id"))
+                if not wf or wf["status"] in TERMINAL_STATUSES:
+                    st.session_state["is_researching"] = False
+                    st.session_state["active_task_id"] = None
+                    if wf and wf["status"] in ("failed", "timed_out"):
+                        st.session_state["last_workflow_error"] = (
+                            f"Research {wf['status'].replace('_', ' ')}: {wf.get('error') or 'Unknown error'}"
+                        )
+                    else:
+                        st.toast("🎉 Research complete! Synthesized report loaded below.")
 
     if new_report_found:
         st.rerun()
+
+    if st.session_state.get("last_workflow_error"):
+        st.error(st.session_state["last_workflow_error"])
 
     # ── TOP SEARCH INPUT ───────────────────────────────────────────────
     initial_text = st.session_state.pop("pending_query", "")
@@ -758,89 +1016,84 @@ def main():
             st.rerun()
         else:
             try:
-                trigger_research(prompt, user_id)
+                st.session_state.pop("last_workflow_error", None)
+                resp_data = trigger_research(prompt, user_id)
                 st.session_state["is_researching"] = True
-                with open(f"output/active_task_{user_id}.flag", "w") as f:
-                    f.write(prompt)
+                st.session_state["active_task_id"] = resp_data.get("task_id")
                 st.toast("🚀 Swarm activated! Gathering and synthesizing sources...")
                 st.rerun()
             except Exception as e:
-                st.error(f"Failed to start research: {e}")
+                st.session_state["last_query"] = None
+                st.error(f"Research request rejected: {e}")
 
     # ── LIVE SWARM STEPPER (When active) ────────────────────────────────
     if st.session_state.get("is_researching"):
-        poll_count = st.session_state.get("poll_count", 0)
-        elapsed = poll_count * 2
+        wf = get_workflow_progress(user_id, st.session_state.get("active_task_id"))
+        wf_stage = wf["stage"] if wf else "search"
+        wf_status = wf["status"] if wf else "in_progress"
+        stepper = compute_stepper_state(wf_stage, wf_status)
 
-        # Compute active stage
-        if elapsed < 6:
-            curr_stage = 0
-            stage_name = "Semantic Query Expansion (HyDE via Groq)"
-        elif elapsed < 16:
-            curr_stage = 1
-            stage_name = "Parallel Multi-Source Retrieval (arXiv, PubMed, OpenAlex)"
-        elif elapsed < 28:
-            curr_stage = 2
-            stage_name = "Document Stream Extraction & Paywall Bypass"
-        elif elapsed < 40:
-            curr_stage = 3
-            stage_name = "Cross-Verification & Fact-Checking with DOIs"
-        else:
-            curr_stage = 4
-            stage_name = "Synthesis & Atomic Persistence"
-
-        step_classes = []
-        for i in range(5):
-            if i < curr_stage:
-                step_classes.append("step-done")
-            elif i == curr_stage:
-                step_classes.append("step-active")
-            else:
-                step_classes.append("step-pending")
-
-        st.markdown(
-            f"""
-            <div class="stepper-box">
-              <div class="stepper-header">
-                <div>
-                  <span class="stepper-title">🔄 Active Research Swarm: {stage_name}</span>
-                </div>
-                <div>
-                  <span style="font-size: 12px; color: #94a3b8; background: rgba(255,255,255,0.1); padding: 4px 10px; border-radius: 6px;">
-                    ⏱ Elapsed: {elapsed}s
-                  </span>
-                </div>
-              </div>
-              <div class="stepper-steps">
-                <div class="step-pill {step_classes[0]}">1. HyDE Query</div>
-                <div class="step-pill {step_classes[1]}">2. Multi-Source</div>
-                <div class="step-pill {step_classes[2]}">3. PDF Parsing</div>
-                <div class="step-pill {step_classes[3]}">4. Fact-Check</div>
-                <div class="step-pill {step_classes[4]}">5. Synthesis</div>
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-
-        col_spin, col_stop = st.columns([0.85, 0.15])
-        with col_stop:
-            if st.button("🛑 Stop Search", key="stop_search_btn", use_container_width=True):
-                st.session_state["is_researching"] = False
-                import glob
-                for f in glob.glob(f"output/active_task_{user_id}.flag"):
-                    try:
-                        os.remove(f)
-                    except OSError:
-                        pass
-                st.rerun()
-
-        time.sleep(2)
-        st.session_state["poll_count"] = poll_count + 1
-        if st.session_state["poll_count"] > 900:
+        if stepper["is_terminal"]:
             st.session_state["is_researching"] = False
-            st.error("Request timed out after 30 minutes.")
-        st.rerun()
+            st.session_state["active_task_id"] = None
+            if wf_status in ("failed", "timed_out"):
+                err_msg = f"Research {wf_status.replace('_', ' ')}: {wf.get('error') or 'Unknown error'}"
+                st.session_state["last_workflow_error"] = err_msg
+                st.error(err_msg)
+            elif wf_status == "cancelled":
+                st.warning("Research workflow cancelled.")
+            else:
+                st.toast("🎉 Research complete!")
+        else:
+            created_at = wf.get("created_at") if wf else None
+            if created_at is not None:
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=timezone.utc)
+                elapsed = max(0, int((datetime.now(timezone.utc) - created_at).total_seconds()))
+            else:
+                poll_count = st.session_state.get("poll_count", 0)
+                elapsed = poll_count * 2
+                st.session_state["poll_count"] = poll_count + 1
+
+            step_classes = stepper["step_classes"]
+            stage_name = stepper["stage_label"]
+
+            st.markdown(
+                f"""
+                <div class="stepper-box">
+                  <div class="stepper-header">
+                    <div>
+                      <span class="stepper-title">🔄 Active Research Swarm: {stage_name}</span>
+                    </div>
+                    <div>
+                      <span style="font-size: 12px; color: #94a3b8; background: rgba(255,255,255,0.1); padding: 4px 10px; border-radius: 6px;">
+                        ⏱ Elapsed: {elapsed}s
+                      </span>
+                    </div>
+                  </div>
+                  <div class="stepper-steps">
+                    <div class="step-pill {step_classes[0]}">1. Search</div>
+                    <div class="step-pill {step_classes[1]}">2. Extraction</div>
+                    <div class="step-pill {step_classes[2]}">3. Fact-Check</div>
+                    <div class="step-pill {step_classes[3]}">4. Synthesis</div>
+                    <div class="step-pill {step_classes[4]}">5. Save</div>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+
+            col_spin, col_stop = st.columns([0.85, 0.15])
+            with col_stop:
+                if st.button("🛑 Stop Search", key="stop_search_btn", use_container_width=True):
+                    cancel_workflow(user_id, st.session_state.get("active_task_id"))
+                    st.session_state["is_researching"] = False
+                    st.session_state["active_task_id"] = None
+                    st.toast("🛑 Research workflow cancelled.")
+                    st.rerun()
+
+            time.sleep(2)
+            st.rerun()
 
     # ── CHAT & REPORT STREAM ───────────────────────────────────────────
     for idx, item in enumerate(st.session_state["chat_history"]):
@@ -855,7 +1108,12 @@ def main():
         elif item["type"] == "report":
             path = Path(item["path"])
             if path.exists():
-                content = read_report(path)
+                try:
+                    content = read_report(path, user_id=user_id)
+                except PermissionError:
+                    with st.chat_message("assistant"):
+                        st.error("Access denied to report.")
+                    continue
                 papers = extract_paper_links(content)
                 summary_md = extract_summary_from_report(content)
 

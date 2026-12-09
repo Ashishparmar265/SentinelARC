@@ -7,16 +7,20 @@ atomic writes with SHA-256 integrity checks, metadata sidecar creation, multi-fo
 and database record insertion.
 """
 
+import html
 import json
 import logging
 import os
+import re
 import hashlib
 import tempfile
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 
 from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from ..database import get_sqlite_path
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
     DataSubmitPayload, LogBroadcastPayload
@@ -65,8 +69,13 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             else:
                 logger.warning(f"[{self.agent_id}] Unknown task type: {payload.task_type}")
         except Exception as e:
+            task_id = None
+            try:
+                task_id = message.payload.get("task_data", {}).get("task_id")
+            except Exception:
+                pass
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
-            await self._send_error_status(str(e))
+            await self._send_error_status(str(e), task_id)
     
     def _write_atomic_direct(self, file_path: str, content: str) -> Tuple[int, str]:
         """Direct atomic write fallback using temporary file and atomic replace."""
@@ -86,26 +95,31 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
 
     def _generate_html_report(self, query: str, content: str, task_id: str, timestamp_str: str) -> str:
         """Render a clean, styled HTML report from markdown content."""
+        safe_query = html.escape(str(query or ""), quote=True)
+        safe_task_id = html.escape(str(task_id or ""), quote=True)
+        safe_timestamp = html.escape(str(timestamp_str or ""), quote=True)
+
         html_body = ""
         try:
             from markdown_it import MarkdownIt
-            md = MarkdownIt()
+            md = MarkdownIt("commonmark", {"html": False})
             html_body = md.render(content)
         except Exception:
-            # Fallback simple converter
+            # Fallback simple converter with full HTML escaping
             lines = content.split("\n")
             html_lines = []
             for line in lines:
-                if line.startswith("# "):
-                    html_lines.append(f"<h1>{line[2:]}</h1>")
-                elif line.startswith("## "):
-                    html_lines.append(f"<h2>{line[3:]}</h2>")
-                elif line.startswith("### "):
-                    html_lines.append(f"<h3>{line[4:]}</h3>")
-                elif line.startswith("- "):
-                    html_lines.append(f"<li>{line[2:]}</li>")
-                elif line.strip():
-                    html_lines.append(f"<p>{line}</p>")
+                escaped_line = html.escape(line, quote=True)
+                if escaped_line.startswith("# "):
+                    html_lines.append(f"<h1>{escaped_line[2:]}</h1>")
+                elif escaped_line.startswith("## "):
+                    html_lines.append(f"<h2>{escaped_line[3:]}</h2>")
+                elif escaped_line.startswith("### "):
+                    html_lines.append(f"<h3>{escaped_line[4:]}</h3>")
+                elif escaped_line.startswith("- "):
+                    html_lines.append(f"<li>{escaped_line[2:]}</li>")
+                elif escaped_line.strip():
+                    html_lines.append(f"<p>{escaped_line}</p>")
             html_body = "\n".join(html_lines)
 
         return f"""<!DOCTYPE html>
@@ -113,7 +127,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SentinelARC Research Report: {query}</title>
+  <title>SentinelARC Research Report: {safe_query}</title>
   <style>
     body {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -155,7 +169,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
 </head>
 <body>
   <div class="container">
-    <div class="badge"><strong>SentinelARC Report</strong> | Query: {query} | Generated: {timestamp_str} | Task: {task_id}</div>
+    <div class="badge"><strong>SentinelARC Report</strong> | Query: {safe_query} | Generated: {safe_timestamp} | Task: {safe_task_id}</div>
     {html_body}
   </div>
 </body>
@@ -172,7 +186,10 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
         file_path = task_data.get("file_path")
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         if not file_path:
-            file_path = f"output/reports/{user_id}/research_report_{timestamp_str}.md"
+            safe_task = re.sub(r"[^A-Za-z0-9_-]", "", str(task_id or ""))[:24]
+            short_uid = uuid.uuid4().hex[:6]
+            suffix = f"{safe_task}_{short_uid}" if safe_task and safe_task != "unknown" else short_uid
+            file_path = f"output/reports/{user_id}/research_report_{timestamp_str}_{suffix}.md"
 
         logger.info(f"[{self.agent_id}] Persisting report (task: {task_id}) -> {file_path}")
         
@@ -267,7 +284,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             # -----------------------------------------------------------------
             # 4. Record in SQLite Database (sentinelarc.db)
             # -----------------------------------------------------------------
-            self._persist_db_record(
+            db_ok = self._persist_db_record(
                 user_id=user_id,
                 file_path=saved_path,
                 query=query,
@@ -275,6 +292,9 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
                 checksum=checksum,
                 meta_file_path=meta_path
             )
+            if not db_ok:
+                await self._send_error_status("Invalid user_id or DB error; skipped DB registration", task_id)
+                return
 
             await self._send_status_update("file_save_complete", 100.0, task_id)
 
@@ -319,6 +339,17 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             logger.error(f"[{self.agent_id}] {error_msg}", exc_info=True)
             await self._send_error_status(error_msg, task_id)
 
+    @staticmethod
+    def _parse_valid_user_id(user_id: Any) -> Optional[int]:
+        """Return positive integer user_id or None if missing/invalid."""
+        if isinstance(user_id, bool) or user_id is None:
+            return None
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            return None
+        return uid if uid > 0 else None
+
     def _persist_db_record(
         self,
         user_id: Any,
@@ -327,16 +358,21 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
         file_size: int = 0,
         checksum: str = "",
         meta_file_path: Optional[str] = None
-    ):
+    ) -> bool:
         """Insert report metadata into SQLite database with schema compatibility."""
+        uid = self._parse_valid_user_id(user_id)
+        if uid is None:
+            logger.error(
+                f"[{self.agent_id}] Invalid or missing user_id ({user_id!r}); skipping DB registration for '{file_path}'."
+            )
+            return False
+
         try:
             import sqlite3
-            db_candidates = ["output/sentinelarc.db", "/app/output/sentinelarc.db"]
-            target_db = next((p for p in db_candidates if os.path.exists(os.path.dirname(p))), "output/sentinelarc.db")
-            
+            target_db = get_sqlite_path()
+
             clean_rel_path = file_path.replace("/app/", "")
             clean_meta_path = meta_file_path.replace("/app/", "") if meta_file_path else None
-            uid = int(user_id) if str(user_id).isdigit() and int(user_id) > 0 else 1
 
             conn = sqlite3.connect(target_db, timeout=10)
             cursor = conn.cursor()
@@ -360,8 +396,10 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             conn.commit()
             conn.close()
             logger.info(f"[{self.agent_id}] 🗄️ Database Report record registered via sqlite3 (User: {uid}, Path: {clean_rel_path})")
+            return True
         except Exception as db_err:
-            logger.warning(f"[{self.agent_id}] SQLite record registration error: {db_err}")
+            logger.error(f"[{self.agent_id}] SQLite record registration error: {db_err}")
+            return False
 
     async def _validate_file_path(self, file_path: str) -> Dict:
         """Validate file path using MCP filesystem server."""

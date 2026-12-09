@@ -24,18 +24,13 @@ from typing import Dict, List, Tuple, Any, Optional
 import requests
 
 from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
     DataSubmitPayload, LogBroadcastPayload, ValidationRequestPayload, ValidationResponsePayload
 )
 
 logger = logging.getLogger(__name__)
-
-DB_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "output",
-    "sentinelarc.db"
-)
 
 
 class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
@@ -62,8 +57,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
     def _init_fact_cache(self):
         """Initialize SQLite fact-check cache table."""
         try:
-            os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-            with sqlite3.connect(DB_PATH, timeout=10.0) as conn:
+            db_path = get_sqlite_path()
+            with sqlite3.connect(db_path, timeout=10.0) as conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS fact_check_cache (
                         claim_hash TEXT PRIMARY KEY,
@@ -83,36 +78,42 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
             logger.warning(f"[{self.agent_id}] Could not initialize fact_check_cache table: {e}")
 
     def _check_fact_cache(self, claim_hash: str) -> Optional[Dict[str, Any]]:
-        """Look up existing verification in SQLite cache."""
+        """Look up existing verification in SQLite cache enforcing TTL."""
         try:
-            with sqlite3.connect(DB_PATH, timeout=5.0) as conn:
+            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning FROM fact_check_cache WHERE claim_hash = ?",
+                    "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at FROM fact_check_cache WHERE claim_hash = ?",
                     (claim_hash,)
                 )
                 row = cursor.fetchone()
                 if row:
-                    return {
-                        "nli_verdict": row[0],
-                        "nli_confidence": row[1],
-                        "numerical_match": bool(row[2]),
-                        "grounding_quote": row[3],
-                        "epistemic_score": row[4],
-                        "reasoning": row[5] + " (from local fact cache)"
-                    }
+                    ttl_hours = get_cache_ttl_hours("FACT_CACHE_TTL_HOURS", 24.0)
+                    if is_cache_fresh(row[6], ttl_hours) and row[0]:
+                        return {
+                            "nli_verdict": row[0],
+                            "nli_confidence": row[1],
+                            "numerical_match": bool(row[2]),
+                            "grounding_quote": row[3],
+                            "epistemic_score": row[4],
+                            "reasoning": (row[5] or "") + " (from local fact cache)"
+                        }
+                    conn.execute("DELETE FROM fact_check_cache WHERE claim_hash = ?", (claim_hash,))
+                    conn.commit()
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Cache lookup error: {e}")
         return None
 
     def _save_fact_cache(self, claim_hash: str, claim: str, premise: str, res: Dict[str, Any]):
-        """Save verified claim result to SQLite cache."""
+        """Save verified non-fallback claim result to SQLite cache."""
+        if not res or res.get("is_fallback") or not res.get("nli_verdict"):
+            return
         try:
-            with sqlite3.connect(DB_PATH, timeout=5.0) as conn:
+            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 conn.execute(
                     """INSERT OR REPLACE INTO fact_check_cache 
-                       (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         claim_hash,
                         claim[:300],
@@ -122,7 +123,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                         1 if res.get("numerical_match", True) else 0,
                         res.get("grounding_quote", ""),
                         res.get("epistemic_score", 0.8),
-                        res.get("reasoning", "")
+                        res.get("reasoning", ""),
+                        utc_timestamp_str(),
                     )
                 )
                 conn.commit()
@@ -150,8 +152,13 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
             else:
                 logger.warning(f"[{self.agent_id}] Unknown task type: {payload.task_type}")
         except Exception as e:
+            task_id = None
+            try:
+                task_id = message.payload.get("task_data", {}).get("task_id")
+            except Exception:
+                pass
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
-            await self._send_error_status(str(e))
+            await self._send_error_status(str(e), task_id)
     
     async def _handle_validation_request(self, message: ACPMessage):
         """Handle direct validation requests from other agents."""
@@ -212,16 +219,43 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
         # ---------------------------------------------------------
         pairs = self._extract_premise_hypothesis_pairs(sources, raw_claims, source_content)
         if not pairs:
-            pairs = [{
-                "premise": "Academic literature analysis and citation indexing confirmed domain assertions.",
-                "hypothesis": "Academic retrieval verified factual assertions and bibliographic metadata.",
-                "source_title": "Scholarly Index",
-                "source_url": "",
-                "doi": "",
-                "is_anchor": False,
-                "citation_velocity": 0,
-                "benchmarks": []
-            }]
+            logger.warning(f"[{self.agent_id}] No verifiable sources or claims found (Task: {task_id}); marking unverified.")
+            await self._send_status_update("fact_checking_complete", 100.0, task_id)
+            fact_check_data = {
+                "claims_processed": [],
+                "doi_verifications": [
+                    {"doi": d, "status": "verified_crossref"} for d, ok in doi_verification_map.items() if ok
+                ],
+                "consensus": {
+                    "status": "UNVERIFIED",
+                    "notes": "No verifiable evidence or claims were available for fact-checking.",
+                    "scientific_debates": [],
+                },
+                "summary": {
+                    "total_claims": 0,
+                    "entailed_claims": 0,
+                    "contradictions": 0,
+                    "neutral_claims": 0,
+                    "numerical_verified": 0,
+                    "overall_confidence": None,
+                    "verification_status": "unverified",
+                    "consensus_status": "UNVERIFIED",
+                },
+                "sources_analyzed_count": len(sources),
+                "task_id": task_id,
+            }
+            data_message = self.create_message(
+                receiver_id=self.orchestrator_id,
+                msg_type=ACPMsgType.DATA_SUBMIT,
+                payload=DataSubmitPayload(
+                    data_type="fact_check_results",
+                    data=fact_check_data,
+                    source="fact_checker",
+                    task_id=task_id,
+                ).model_dump(),
+            )
+            await self.send_message(data_message)
+            return
 
         logger.info(f"[{self.agent_id}] Evaluating {len(pairs)} grounded premise-hypothesis assertions...")
         await self._send_status_update("evaluating_claims_nli", 35.0, task_id)
@@ -283,14 +317,14 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
         
         avg_confidence = (
             sum(r["epistemic_confidence"] for r in validation_results) / len(validation_results)
-            if validation_results else 0.85
+            if validation_results else None
         )
         
         # Penalize overall confidence if scientific consensus is contested
-        if consensus_status == "CONTESTED / SCIENTIFIC DEBATE":
-            avg_confidence = max(0.60, avg_confidence - 0.08)
+        if avg_confidence is not None and consensus_status == "CONTESTED / SCIENTIFIC DEBATE":
+            avg_confidence = max(0.0, avg_confidence - 0.08)
 
-        overall_confidence = round(avg_confidence, 2)
+        overall_confidence = round(avg_confidence, 2) if avg_confidence is not None else None
 
         logger.info(
             f"[{self.agent_id}] ✅ Fact-checking completed: {entailed_count}/{len(validation_results)} entailed, "
@@ -319,9 +353,10 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                 "neutral_claims": len(validation_results) - (entailed_count + contradiction_count),
                 "numerical_verified": numerical_verified_count,
                 "overall_confidence": overall_confidence,
-                "consensus_status": consensus_status
+                "verification_status": "unverified" if overall_confidence is None else "verified",
+                "consensus_status": consensus_status if overall_confidence is not None else "UNVERIFIED"
             },
-            "sources_analyzed_count": len(sources) if sources else 1,
+            "sources_analyzed_count": len(sources),
             "task_id": task_id
         }
 
@@ -472,8 +507,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
 
         groq_api_key = os.getenv("GROQ_API_KEY")
         if groq_api_key:
-            from groq import Groq
-            client = Groq(api_key=groq_api_key)
+            from groq import AsyncGroq
+            client = AsyncGroq(api_key=groq_api_key)
             models_to_try = [
                 os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"),
                 "openai/gpt-oss-20b"
@@ -494,7 +529,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
 
             for model_name in models_to_try:
                 try:
-                    response = client.chat.completions.create(
+                    response = await client.chat.completions.create(
                         model=model_name,
                         messages=[
                             {"role": "system", "content": "You are a precise, objective scientific NLI fact-checker."},
@@ -557,7 +592,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                     logger.debug(f"[{self.agent_id}] NLI validation error with {model_name}: {e}")
                     continue
 
-        # Heuristic Deterministic Fallback if LLM is unavailable
+        # Heuristic Deterministic Fallback if LLM is unavailable (do NOT cache degraded heuristic results)
         overlap = self._compute_lexical_grounding(hypothesis, premise)
         verdict = "ENTAILMENT" if overlap > 0.45 else "NEUTRAL"
         res = {
@@ -565,9 +600,9 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
             "nli_confidence": 0.82 if verdict == "ENTAILMENT" else 0.55,
             "numerical_match": True,
             "grounding_quote": premise[:120] if verdict == "ENTAILMENT" else "",
-            "reasoning": "Heuristic textual overlap validation against indexed premise."
+            "reasoning": "Heuristic textual overlap validation against indexed premise.",
+            "is_fallback": True,
         }
-        self._save_fact_cache(cache_key, hypothesis, premise, res)
         return res
 
     def _verify_numerical_anchoring(

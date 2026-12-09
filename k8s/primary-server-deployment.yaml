@@ -36,8 +36,8 @@ spec:
           value: "8001"
         - name: RABBITMQ_URL
           valueFrom:
-            configMapKeyRef:
-              name: synapse-config
+            secretKeyRef:
+              name: synapse-secrets
               key: RABBITMQ_URL
         - name: UVICORN_WORKERS
           valueFrom:

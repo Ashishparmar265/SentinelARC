@@ -1,3 +1,10 @@
 sentinel-arc.duckdns.org {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        X-Frame-Options "DENY"
+    }
+
     reverse_proxy synapse-streamlit:8501
 }

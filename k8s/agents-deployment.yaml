@@ -32,9 +32,14 @@ spec:
         env:
         - name: RABBITMQ_URL
           valueFrom:
-            configMapKeyRef:
-              name: synapse-config
+            secretKeyRef:
+              name: synapse-secrets
               key: RABBITMQ_URL
+        - name: INTERNAL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: synapse-secrets
+              key: INTERNAL_API_KEY
         - name: PRIMARY_TOOLING_URL
           valueFrom:
             configMapKeyRef:
