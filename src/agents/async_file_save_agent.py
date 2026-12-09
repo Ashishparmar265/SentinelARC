@@ -268,7 +268,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             # -----------------------------------------------------------------
             # 4. Record in SQLite Database (sentinelarc.db)
             # -----------------------------------------------------------------
-            self._persist_db_record(
+            db_ok = self._persist_db_record(
                 user_id=user_id,
                 file_path=saved_path,
                 query=query,
@@ -276,6 +276,9 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
                 checksum=checksum,
                 meta_file_path=meta_path
             )
+            if not db_ok:
+                await self._send_error_status("Invalid user_id or DB error; skipped DB registration", task_id)
+                return
 
             await self._send_status_update("file_save_complete", 100.0, task_id)
 
@@ -320,6 +323,17 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             logger.error(f"[{self.agent_id}] {error_msg}", exc_info=True)
             await self._send_error_status(error_msg, task_id)
 
+    @staticmethod
+    def _parse_valid_user_id(user_id: Any) -> Optional[int]:
+        """Return positive integer user_id or None if missing/invalid."""
+        if isinstance(user_id, bool) or user_id is None:
+            return None
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            return None
+        return uid if uid > 0 else None
+
     def _persist_db_record(
         self,
         user_id: Any,
@@ -328,15 +342,21 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
         file_size: int = 0,
         checksum: str = "",
         meta_file_path: Optional[str] = None
-    ):
+    ) -> bool:
         """Insert report metadata into SQLite database with schema compatibility."""
+        uid = self._parse_valid_user_id(user_id)
+        if uid is None:
+            logger.error(
+                f"[{self.agent_id}] Invalid or missing user_id ({user_id!r}); skipping DB registration for '{file_path}'."
+            )
+            return False
+
         try:
             import sqlite3
             target_db = get_sqlite_path()
-            
+
             clean_rel_path = file_path.replace("/app/", "")
             clean_meta_path = meta_file_path.replace("/app/", "") if meta_file_path else None
-            uid = int(user_id) if str(user_id).isdigit() and int(user_id) > 0 else 1
 
             conn = sqlite3.connect(target_db, timeout=10)
             cursor = conn.cursor()
@@ -360,8 +380,10 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             conn.commit()
             conn.close()
             logger.info(f"[{self.agent_id}] 🗄️ Database Report record registered via sqlite3 (User: {uid}, Path: {clean_rel_path})")
+            return True
         except Exception as db_err:
-            logger.warning(f"[{self.agent_id}] SQLite record registration error: {db_err}")
+            logger.error(f"[{self.agent_id}] SQLite record registration error: {db_err}")
+            return False
 
     async def _validate_file_path(self, file_path: str) -> Dict:
         """Validate file path using MCP filesystem server."""
