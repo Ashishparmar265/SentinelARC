@@ -157,7 +157,7 @@ async def test_fallback_order_web_to_core_to_abstract(fake_bus, monkeypatch):
             task_id="t_c1_core",
         )
 
-    assert doc_core["method"] == "core_oa_bypass"
+    assert doc_core["method"] == "core_oa_discovery"
     assert "91.5% F1 score" in doc_core["content"]
     assert "This is extracted content from" not in doc_core["content"]
 

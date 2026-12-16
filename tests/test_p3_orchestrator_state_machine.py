@@ -33,7 +33,7 @@ async def test_orchestrator_happy_path_end_to_end(tmp_path, monkeypatch, mock_gr
     monkeypatch.chdir(tmp_path)
     bus = FakeMessageBus(auto_dispatch=True)
     mock_groq.queue_responses([
-        "HYDE: Transformers achieve high accuracy on benchmarks.\nQUERY: transformers",
+        "QUERY: transformers",
         "[0]",
         (
             "## 1. 📌 Executive Summary & Key Takeaways\nSummary.\n\n"

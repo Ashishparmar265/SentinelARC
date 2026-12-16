@@ -34,8 +34,8 @@ logger = logging.getLogger(__name__)
 MAX_PDF_BYTES = int(os.getenv("MAX_PDF_BYTES", 20 * 1024 * 1024))
 MOCK_EXTRACTION_MARKER = "This is extracted content from"
 
-# Known paywalled / academic publisher domains where full text is gated behind logins
-PAYWALLED_DOMAINS = [
+# Known gated / academic publisher domains where full text requires publisher access
+GATED_PUBLISHER_DOMAINS = [
     "sciencedirect.com",
     "ieee.org",
     "springer.com",
@@ -58,7 +58,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
     Capabilities:
     - High-throughput parallel batch extraction
     - Native PyPDF2 stream parsing for arXiv & open-access PDFs
-    - Dual paywall bypass via Unpaywall & CORE Open-Access APIs
+    - Open-access full-text discovery (Unpaywall / CORE)
     - SSRF-guarded httpx + trafilatura web article extraction
     - IMRAD academic section segmentation & reference stripping
     - Numerical benchmark extraction
@@ -342,17 +342,17 @@ class AsyncExtractionAgent(AsyncBaseAgent):
                     self._save_doc_cache(cache_key, doc_data)
                     return doc_data
 
-        # 3. Check if domain is paywalled
-        is_paywalled = any(domain in url.lower() for domain in PAYWALLED_DOMAINS) if url else False
+        # 3. Check if domain is a gated publisher portal
+        is_gated_domain = any(domain in url.lower() for domain in GATED_PUBLISHER_DOMAINS) if url else False
         extracted_text = ""
 
         # 4. Safe httpx + trafilatura web fetch for open web articles
-        if not is_paywalled and url and url.lower().startswith(("http://", "https://")):
+        if not is_gated_domain and url and url.lower().startswith(("http://", "https://")):
             fetched = await self._fetch_web_page_text_async(url)
             if fetched:
                 extracted_text = fetched
 
-        if not is_paywalled and len(extracted_text.strip()) >= 150:
+        if not is_gated_domain and len(extracted_text.strip()) >= 150:
             clean_text, sections, benchmarks = self._process_academic_text(extracted_text)
             doc_data = {
                 "url": url,
@@ -390,7 +390,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
                 "citation_velocity": velocity,
                 "extraction_successful": True,
                 "used_fallback": False,
-                "method": "core_oa_bypass"
+                "method": "core_oa_discovery"
             }
             self._save_doc_cache(cache_key, doc_data)
             return doc_data
@@ -656,6 +656,6 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             "agent_type": "extraction_agent",
             "primary_function": "content_extraction",
             "supported_tasks": ["batch_extract", "extract_content"],
-            "features": "unpaywall_oa, core_oa_bypass, web_fetch_trafilatura, native_pdf_parsing, imrad_segmentation, doc_cache, benchmark_extractor",
+            "features": "unpaywall_oa, core_oa_discovery, web_fetch_trafilatura, native_pdf_parsing, imrad_segmentation, doc_cache, benchmark_extractor",
             "async_capable": True
         }

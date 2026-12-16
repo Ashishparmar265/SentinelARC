@@ -5,12 +5,12 @@ Agent responsible for academic literature discovery across multiple scholarly so
 Features:
 - Multi-source parallel search: OpenAlex, Semantic Scholar, arXiv, and PubMed
 - Strict per-source timeout guards and request hedging (4.5s max)
-- HyDE (Hypothetical Document Embeddings) semantic query enrichment via Groq
+- LLM query expansion via Groq
 - SQLite-backed instant search memoization cache (< 50ms on cache hit)
 - Recency / time-window extraction and filtering
 - Dynamic citation velocity and seminal anchor paper detection
 - Automated 1-Hop Citation Graph Lineage expansion for detected anchors
-- Cross-encoder reranking via Groq Qwen/GPT-OSS
+- LLM relevance filter via Groq Qwen/GPT-OSS (final sort by anchor status and citation velocity)
 """
 
 import logging
@@ -52,18 +52,19 @@ class AsyncSearchAgent(AsyncBaseAgent):
     
     Capabilities:
     - Multi-source parallel ingestion (OpenAlex, Semantic Scholar, arXiv, PubMed)
-    - HyDE-augmented query expansion for high-recall scientific discovery
+    - LLM query expansion for high-recall scientific discovery
     - Sub-second SQLite cache memoization
     - Automatic 1-hop citation tree expansion for seminal anchor papers
     - Dynamic Citation Velocity and Outlier Analysis
+    - LLM relevance filter with final ranking by anchor status and citation velocity
     - Strict timeout guards (4.5s) preventing slow upstream stalls
     """
 
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Dict[str, str]):
-        super().__init__(agent_id, message_bus, mcp_servers)
+    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+        super().__init__(agent_id, message_bus, mcp_servers or {})
         self.orchestrator_id = "orchestrator"
         self._init_search_cache()
-        logger.info(f"[{self.agent_id}] 🚀 Multi-Source Academic Search Agent Initialized (HyDE + Cache + Citation Tree)")
+        logger.info(f"[{self.agent_id}] 🚀 Multi-Source Academic Search Agent Initialized (LLM Query Expansion + Cache + Citation Tree)")
 
     def _init_search_cache(self):
         """Initialize SQLite search cache table."""
@@ -202,8 +203,8 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 await self._submit_results([doi_paper], query, task_id)
                 return
 
-        # Step 2: HyDE & Boolean Query Expansion via Groq
-        expanded_query, hyde_keywords = await self._expand_query_with_hyde(query, strategy)
+        # Step 2: LLM Boolean Query Expansion via Groq
+        expanded_query = await self._expand_query_with_llm(query, strategy)
         year_filter = self._extract_year_filter(query)
         if year_filter:
             logger.info(f"[{self.agent_id}] 📅 Year filter extracted: >= {year_filter}")
@@ -323,9 +324,9 @@ class AsyncSearchAgent(AsyncBaseAgent):
                         papers.append(d)
                         logger.info(f"[{self.agent_id}] └── Added Lineage Descendant: '{d.get('title')}'")
 
-        # Step 6: Cross-Encoder Reranking using Groq
+        # Step 6: LLM relevance filter using Groq (final sort remains by anchor status and citation velocity)
         if len(papers) > 0:
-            logger.info(f"[{self.agent_id}] Reranking {len(papers)} candidate papers...")
+            logger.info(f"[{self.agent_id}] Applying LLM relevance filter to {len(papers)} candidate papers...")
             try:
                 paper_snippets = ""
                 for i, p in enumerate(papers[:15]):
@@ -333,7 +334,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
                     ab = str(p.get('abstract', ''))[:200]
                     paper_snippets += f"[{i}] {t}\n{ab}\n\n"
 
-                rerank_prompt = (
+                filter_prompt = (
                     f"You are an academic reviewer selecting papers for: '{query}'.\n"
                     "Output ONLY a valid JSON array of integer IDs for papers directly relevant to answering the query. "
                     "Example: [0, 2, 4]\n\n"
@@ -342,13 +343,13 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 from groq import AsyncGroq
                 client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
                 groq_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
-                rerank_res = await client.chat.completions.create(
+                filter_res = await client.chat.completions.create(
                     model=groq_model,
-                    messages=[{"role": "user", "content": rerank_prompt}],
+                    messages=[{"role": "user", "content": filter_prompt}],
                     temperature=0.0,
                     max_tokens=64
                 )
-                content_str = rerank_res.choices[0].message.content
+                content_str = filter_res.choices[0].message.content
                 match = re.search(r'\[[\d,\s]*\]', content_str)
                 if match:
                     relevant_indices = json.loads(match.group(0))
@@ -360,11 +361,11 @@ class AsyncSearchAgent(AsyncBaseAgent):
                             if a not in filtered_papers:
                                 filtered_papers.insert(0, a)
                         papers = filtered_papers
-                        logger.info(f"[{self.agent_id}] Reranked down to {len(papers)} high-precision papers.")
+                        logger.info(f"[{self.agent_id}] LLM relevance filter retained {len(papers)} papers.")
             except Exception as e:
-                logger.warning(f"[{self.agent_id}] Reranking bypassed: {e}. Retaining raw paper list.")
+                logger.warning(f"[{self.agent_id}] LLM relevance filter skipped: {e}. Retaining raw paper list.")
 
-        # Sort papers: Anchor papers first, then descending by citation velocity
+        # Final sort is by anchor status and citation velocity (descending)
         papers.sort(key=lambda x: (x.get("is_anchor", False), x.get("citation_velocity", 0)), reverse=True)
 
         # Cache non-empty, non-degraded results for configured TTL
@@ -373,10 +374,9 @@ class AsyncSearchAgent(AsyncBaseAgent):
         # Step 7: Format and submit structured results to Orchestrator
         await self._submit_results(papers, query, task_id)
 
-    async def _expand_query_with_hyde(self, query: str, strategy: str) -> Tuple[str, List[str]]:
-        """Generate HyDE (Hypothetical Document Embeddings) abstract & expanded Boolean query."""
+    async def _expand_query_with_llm(self, query: str, strategy: str) -> str:
+        """Perform LLM query expansion to generate an academic Boolean search string."""
         expanded_query = query
-        hyde_keywords = []
         try:
             from groq import AsyncGroq
             client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
@@ -384,10 +384,8 @@ class AsyncSearchAgent(AsyncBaseAgent):
 
             system_prompt = (
                 "You are an expert academic research librarian and scientist. "
-                "1. Write a 2-sentence hypothetical academic paper abstract presenting foundational methodology and benchmark terms for this topic. "
-                "2. Provide an academic Boolean search string using AND, OR, and quotes. "
+                "Provide an academic Boolean search string using AND, OR, and quotes for this topic. "
                 "Respond in this EXACT format:\n"
-                "HYDE: [2-sentence hypothetical abstract]\n"
                 "QUERY: [Boolean search string]"
             )
             if strategy == "broaden_perspectives":
@@ -400,10 +398,10 @@ class AsyncSearchAgent(AsyncBaseAgent):
                     {"role": "user", "content": f"Topic: {query}"}
                 ],
                 temperature=0.2,
-                max_tokens=200
+                max_tokens=120
             )
             raw_text = response.choices[0].message.content.strip()
-            
+
             q_match = re.search(r"QUERY:\s*(.*)", raw_text, re.IGNORECASE)
             if q_match:
                 candidate_q = q_match.group(1).strip()
@@ -412,19 +410,12 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 if len(candidate_q) > 3:
                     expanded_query = candidate_q
 
-            hyde_match = re.search(r"HYDE:\s*(.*?)(?=QUERY:|$)", raw_text, re.DOTALL | re.IGNORECASE)
-            if hyde_match:
-                abstract_text = hyde_match.group(1).strip()
-                # Extract non-stopword terminology of length >= 5
-                words = re.findall(r'\b[A-Za-z-]{5,}\b', abstract_text)
-                hyde_keywords = [w.lower() for w in words if w.lower() not in {"these", "their", "which", "study", "paper", "presents", "propose"}][:5]
-
-            logger.info(f"[{self.agent_id}] HyDE expanded query: '{expanded_query}' | Keywords: {hyde_keywords}")
+            logger.info(f"[{self.agent_id}] LLM query expansion: '{expanded_query}'")
         except Exception as e:
-            logger.warning(f"[{self.agent_id}] Groq HyDE expansion bypassed: {e}. Using original query.")
+            logger.warning(f"[{self.agent_id}] Groq LLM query expansion skipped: {e}. Using original query.")
             expanded_query = query
 
-        return expanded_query, hyde_keywords
+        return expanded_query
 
     async def _fetch_openalex_async(self, search_query: str, limit: int = 12, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Fetch papers from OpenAlex (250M+ open catalog)."""

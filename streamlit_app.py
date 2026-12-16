@@ -33,8 +33,8 @@ SESSION_COOKIE_NAME = "sentinelarc_session"
 
 STAGE_ORDER = ["search", "extraction", "synthesis", "grounding_check", "save"]
 STAGE_LABELS = {
-    "search": "Semantic Query Expansion & Multi-Source Search",
-    "extraction": "Document Stream Extraction & Paywall Bypass",
+    "search": "LLM Query Expansion & Multi-Source Search",
+    "extraction": "Document Stream Extraction & Open-Access Full-Text Discovery (Unpaywall / CORE)",
     "synthesis": "Literature Synthesis",
     "grounding_check": "Report Grounding Check",
     "save": "Atomic Persistence & Report Export",

@@ -529,7 +529,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             return
 
         self._set_stage(workflow, "extraction")
-        # Delegate batch extraction to ExtractionAgent (bypassing slow individual round-trips)
+        # Delegate batch extraction to ExtractionAgent (avoiding individual round-trips)
         batch_task_data = {
             "items": merged_results[:8],
             "task_id": workflow["task_id"],

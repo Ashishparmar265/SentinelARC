@@ -26,7 +26,7 @@ def test_no_sync_groq_calls_in_search_or_fact_checker():
 async def test_search_and_fact_checker_use_async_groq(fake_bus, mock_groq, mock_http):
     search = AsyncSearchAgent("search_agent", fake_bus, {})
     mock_groq.queue_responses([
-        "HYDE: Hypothetical abstract about transformers.\nQUERY: transformers",
+        "QUERY: transformers",
         "[0]",
     ])
     await search._perform_multi_source_search({"query": "transformers", "task_id": "t_l12_s"})
