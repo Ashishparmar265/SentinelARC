@@ -3,7 +3,7 @@ Async Extraction Agent
 
 Agent responsible for extracting content from URLs and academic documents asynchronously.
 Features:
-- Multi-tier retrieval cascade: Native PDF stream -> Unpaywall OA -> MCP Browse -> CORE OA -> Abstract Fallback
+- Multi-tier retrieval cascade: Native PDF stream -> Unpaywall OA -> Safe HTTP/trafilatura -> CORE OA -> Abstract Fallback
 - IMRAD section segmentation (Abstract, Intro, Methods, Results, Conclusion) and Bibliography stripping
 - Key benchmark and quantitative finding extraction
 - Local SQLite document cache memoization (< 5ms on cache hit)
@@ -21,8 +21,9 @@ import sqlite3
 from typing import Dict, List, Any, Optional, Tuple
 import requests
 
-from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from .async_base_agent import AsyncBaseAgent
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
+from ..web_fetch import fetch_readable_web_text
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
     DataSubmitPayload, LogBroadcastPayload
@@ -31,6 +32,7 @@ from ..protocols.acp_schema import (
 logger = logging.getLogger(__name__)
 
 MAX_PDF_BYTES = int(os.getenv("MAX_PDF_BYTES", 20 * 1024 * 1024))
+MOCK_EXTRACTION_MARKER = "This is extracted content from"
 
 # Known paywalled / academic publisher domains where full text is gated behind logins
 PAYWALLED_DOMAINS = [
@@ -49,7 +51,7 @@ PAYWALLED_DOMAINS = [
 ]
 
 
-class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
+class AsyncExtractionAgent(AsyncBaseAgent):
     """
     Asynchronous agent that extracts and structures academic papers and scientific documents.
     
@@ -57,14 +59,14 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
     - High-throughput parallel batch extraction
     - Native PyPDF2 stream parsing for arXiv & open-access PDFs
     - Dual paywall bypass via Unpaywall & CORE Open-Access APIs
+    - SSRF-guarded httpx + trafilatura web article extraction
     - IMRAD academic section segmentation & reference stripping
     - Numerical benchmark extraction
     - SQLite document cache memoization
     """
     
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Dict[str, str]):
-        AsyncBaseAgent.__init__(self, agent_id, message_bus, mcp_servers)
-        MCPClientMixin.__init__(self)
+    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+        super().__init__(agent_id, message_bus, mcp_servers or {})
         
         self.orchestrator_id = "orchestrator"
         self.current_task = None
@@ -116,7 +118,12 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
             if row:
                 url, title, content, word_count, sections_json, benchmarks_json, method, created_at = row
                 ttl_hours = get_cache_ttl_hours("DOC_CACHE_TTL_HOURS", 24.0)
-                if content and method != "abstract_fallback" and is_cache_fresh(created_at, ttl_hours):
+                if (
+                    content
+                    and MOCK_EXTRACTION_MARKER not in content
+                    and method != "abstract_fallback"
+                    and is_cache_fresh(created_at, ttl_hours)
+                ):
                     conn.close()
                     logger.info(f"[{self.agent_id}] ⚡ DocCache HIT for '{title[:35]}' ({word_count} words).")
                     return {
@@ -142,6 +149,7 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
         if (
             not key
             or not doc_data.get("content")
+            or MOCK_EXTRACTION_MARKER in str(doc_data.get("content"))
             or doc_data.get("used_fallback")
             or not doc_data.get("extraction_successful", True)
         ):
@@ -264,8 +272,12 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
         await self._send_status_update("batch_extraction_complete", 100.0, task_id)
         await self._submit_batch_results(extracted_batch, task_id)
 
+    async def _fetch_web_page_text_async(self, url: str) -> Optional[str]:
+        """Fetch and extract readable article text safely with SSRF checks via httpx + trafilatura."""
+        return await fetch_readable_web_text(url)
+
     async def _extract_single_candidate(self, item: Dict[str, Any], task_id: str) -> Dict[str, Any]:
-        """Extract a single paper using cache, PDF stream, Unpaywall, MCP, or CORE bypass."""
+        """Extract a single paper using cache, PDF stream, Unpaywall, safe web fetch, CORE, or abstract."""
         url = item.get("url", "")
         pdf_url = item.get("pdf_url") or (url if url and url.lower().endswith(".pdf") else None)
         title = item.get("title", "")
@@ -334,45 +346,13 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
         is_paywalled = any(domain in url.lower() for domain in PAYWALLED_DOMAINS) if url else False
         extracted_text = ""
 
-        # 4. MCP browse_and_extract for open web articles
-        if not is_paywalled and url and url.startswith("http"):
-            try:
-                mcp_res = await self.call_mcp_tool(
-                    server_name="primary_tooling",
-                    tool_name="browse_and_extract",
-                    params={"url": url}
-                )
-                if isinstance(mcp_res, dict):
-                    extracted_text = mcp_res.get("content", "")
-            except Exception as e:
-                logger.debug(f"[{self.agent_id}] MCP browse failed for {url}: {e}")
+        # 4. Safe httpx + trafilatura web fetch for open web articles
+        if not is_paywalled and url and url.lower().startswith(("http://", "https://")):
+            fetched = await self._fetch_web_page_text_async(url)
+            if fetched:
+                extracted_text = fetched
 
-        # 5. Paywall Bypass via CORE Open-Access API
-        if is_paywalled or len(extracted_text.strip()) < 150:
-            logger.info(f"[{self.agent_id}] Gated/short content for '{title[:35]}'. Attempting CORE open-access bypass...")
-            core_content = await self._fetch_core_open_access_text(title, doi)
-            if core_content and len(core_content.strip()) > 200:
-                clean_text, sections, benchmarks = self._process_academic_text(core_content)
-                doc_data = {
-                    "url": url,
-                    "title": title,
-                    "content": clean_text,
-                    "word_count": len(clean_text.split()),
-                    "sections": sections,
-                    "numerical_benchmarks": benchmarks,
-                    "source_description": f"{item.get('source', 'Web')} (CORE OA)",
-                    "doi": doi,
-                    "is_anchor": is_anchor,
-                    "citation_velocity": velocity,
-                    "extraction_successful": True,
-                    "used_fallback": False,
-                    "method": "core_oa_bypass"
-                }
-                self._save_doc_cache(cache_key, doc_data)
-                return doc_data
-
-        # 6. Use MCP extracted text if sufficient
-        if len(extracted_text.strip()) >= 150:
+        if not is_paywalled and len(extracted_text.strip()) >= 150:
             clean_text, sections, benchmarks = self._process_academic_text(extracted_text)
             doc_data = {
                 "url": url,
@@ -387,12 +367,35 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
                 "citation_velocity": velocity,
                 "extraction_successful": True,
                 "used_fallback": False,
-                "method": "mcp_browse"
+                "method": "web_fetch"
             }
             self._save_doc_cache(cache_key, doc_data)
             return doc_data
 
-        # 7. Final fallback to rich abstract
+        # 5. Open-access discovery via CORE API
+        logger.info(f"[{self.agent_id}] Gated/short content for '{title[:35]}'. Attempting CORE open-access discovery...")
+        core_content = await self._fetch_core_open_access_text(title, doi)
+        if core_content and len(core_content.strip()) > 200:
+            clean_text, sections, benchmarks = self._process_academic_text(core_content)
+            doc_data = {
+                "url": url,
+                "title": title,
+                "content": clean_text,
+                "word_count": len(clean_text.split()),
+                "sections": sections,
+                "numerical_benchmarks": benchmarks,
+                "source_description": f"{item.get('source', 'Web')} (CORE OA)",
+                "doi": doi,
+                "is_anchor": is_anchor,
+                "citation_velocity": velocity,
+                "extraction_successful": True,
+                "used_fallback": False,
+                "method": "core_oa_bypass"
+            }
+            self._save_doc_cache(cache_key, doc_data)
+            return doc_data
+
+        # 6. Final fallback to rich abstract
         logger.info(f"[{self.agent_id}] Using abstract fallback for: '{title[:35]}'")
         raw_final = abstract if abstract and len(abstract.strip()) > 30 else f"Paper Title: {title}. Full content gated."
         clean_text, sections, benchmarks = self._process_academic_text(raw_final)
@@ -647,14 +650,12 @@ class AsyncExtractionAgent(AsyncBaseAgent, MCPClientMixin):
         """Send error status to orchestrator."""
         await self._send_status_update(f"extraction_failed: {error_message}", 0.0, task_id)
 
-    def get_capabilities(self) -> Dict[str, str]:
+    def get_capabilities(self) -> Dict[str, Any]:
         """Return agent capabilities."""
         return {
             "agent_type": "extraction_agent",
             "primary_function": "content_extraction",
-            "mcp_tools": ["browse_and_extract"],
             "supported_tasks": ["batch_extract", "extract_content"],
-            "features": "unpaywall_oa, core_oa_bypass, native_pdf_parsing, imrad_segmentation, doc_cache, benchmark_extractor",
-            "streaming_support": True,
+            "features": "unpaywall_oa, core_oa_bypass, web_fetch_trafilatura, native_pdf_parsing, imrad_segmentation, doc_cache, benchmark_extractor",
             "async_capable": True
         }

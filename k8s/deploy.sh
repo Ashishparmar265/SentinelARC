@@ -35,16 +35,6 @@ kubectl apply -f k8s/rabbitmq-deployment.yaml -n project-synapse
 echo "⏳ Waiting for RabbitMQ to be ready..."
 kubectl wait --for=condition=ready pod -l component=rabbitmq -n project-synapse --timeout=300s
 
-# Apply MCP Servers
-echo "🔧 Deploying MCP Servers..."
-kubectl apply -f k8s/primary-server-deployment.yaml -n project-synapse
-kubectl apply -f k8s/filesystem-server-deployment.yaml -n project-synapse
-
-# Wait for MCP servers to be ready
-echo "⏳ Waiting for MCP servers to be ready..."
-kubectl wait --for=condition=ready pod -l component=primary-server -n project-synapse --timeout=300s
-kubectl wait --for=condition=ready pod -l component=filesystem-server -n project-synapse --timeout=300s
-
 # Apply Agents
 echo "🤖 Deploying Agents..."
 kubectl apply -f k8s/agents-deployment.yaml -n project-synapse
@@ -67,5 +57,3 @@ echo "  - Describe deployment: kubectl describe deployment <name> -n project-syn
 echo ""
 echo "🌐 Access Services:"
 echo "  - RabbitMQ Management: kubectl port-forward svc/rabbitmq-service 15672:15672 -n project-synapse"
-echo "  - Primary Server: kubectl port-forward svc/primary-server-service 8001:8001 -n project-synapse"
-echo "  - Filesystem Server: kubectl port-forward svc/filesystem-server-service 8002:8002 -n project-synapse"

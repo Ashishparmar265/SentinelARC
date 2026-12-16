@@ -63,11 +63,8 @@ class E2EWorkflowTester:
         self.results_dir = Path(tempfile.mkdtemp(prefix=f"synapse_e2e_{self.test_id}_"))
         
         # Test configuration
-        self.rabbitmq_url = "amqp://synapse:synapse123@localhost:5672/"
-        self.mcp_servers = {
-            "primary_tooling": "http://localhost:8001",
-            "filesystem": "http://localhost:8002"
-        }
+        self.rabbitmq_url = os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/")
+        self.api_url = os.getenv("SYNAPSE_API_URL", "http://localhost:8000")
         
         # Test workflow configuration
         self.test_query = f"quantum computing impact on cryptography - test {self.test_id}"
@@ -104,8 +101,7 @@ class E2EWorkflowTester:
         
         services_to_check = [
             ("RabbitMQ Management", "http://localhost:15672"),
-            ("Primary Tooling Server", self.mcp_servers["primary_tooling"] + "/health"),
-            ("Filesystem Server", self.mcp_servers["filesystem"] + "/health")
+            ("Agents API", self.api_url + "/health"),
         ]
         
         start_time = time.time()
@@ -314,24 +310,22 @@ class E2EWorkflowTester:
                     "valid_size": file_size > 0
                 }
         
-        # Check MCP server health
-        logger.info("Validating MCP server health...")
+        # Check API server health
+        logger.info("Validating Agents API health...")
         
         async with aiohttp.ClientSession() as session:
-            for server_name, server_url in self.mcp_servers.items():
-                try:
-                    async with session.get(f"{server_url}/health", timeout=10) as response:
-                        validation_results["mcp_server_health"][server_name] = {
-                            "status_code": response.status,
-                            "healthy": response.status == 200,
-                            "response_time_ms": None  # Would need timing implementation
-                        }
-                except Exception as e:
-                    validation_results["mcp_server_health"][server_name] = {
-                        "status_code": None,
-                        "healthy": False,
-                        "error": str(e)
+            try:
+                async with session.get(f"{self.api_url}/health", timeout=10) as response:
+                    validation_results["api_health"] = {
+                        "status_code": response.status,
+                        "healthy": response.status == 200,
                     }
+            except Exception as e:
+                validation_results["api_health"] = {
+                    "status_code": None,
+                    "healthy": False,
+                    "error": str(e),
+                }
         
         logger.info(f"Validation complete: {len(validation_results['files_created'])} files created")
         

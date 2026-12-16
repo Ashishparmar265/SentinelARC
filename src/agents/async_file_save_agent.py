@@ -2,7 +2,7 @@
 Async File Save Agent
 
 Agent responsible for securely persisting research reports and managing report filesystems.
-Owns standardized report path resolution, directory scaffolding, MCP-governed saves,
+Owns standardized report path resolution, directory scaffolding, root-boundary validation,
 atomic writes with SHA-256 integrity checks, metadata sidecar creation, multi-format export,
 and database record insertion.
 """
@@ -17,9 +17,9 @@ import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
-from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from .async_base_agent import AsyncBaseAgent
 from ..database import get_sqlite_path
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
@@ -29,23 +29,22 @@ from ..protocols.acp_schema import (
 logger = logging.getLogger(__name__)
 
 
-class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
+class AsyncFileSaveAgent(AsyncBaseAgent):
     """
     Asynchronous agent that handles secure file persistence and metadata registration.
     
     Responsibilities:
     - Path resolution: Standardized timestamped directory schemes (output/reports/{user_id}/...)
-    - MCP Roots security boundary validation
-    - Atomic write fallback (tempfile + os.replace) to eliminate race conditions
+    - Allowed-root boundary validation (preventing traversal and symlink escapes)
+    - Direct atomic writes (tempfile + os.fsync + os.replace) to eliminate race conditions
     - SHA-256 integrity verification
     - Companion metadata sidecar (.meta.json) generation
     - Multi-format HTML report generation
     - SQLite Report registration in sentinelarc.db
     """
     
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Dict[str, str]):
-        AsyncBaseAgent.__init__(self, agent_id, message_bus, mcp_servers)
-        MCPClientMixin.__init__(self)
+    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+        super().__init__(agent_id, message_bus, mcp_servers or {})
         
         self.orchestrator_id = "orchestrator"
         logger.info(f"[{self.agent_id}] Async File Save Agent initialized")
@@ -195,39 +194,13 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
         
         try:
             await self._send_status_update("file_save_starting", 10.0, task_id)
-            
-            # Ensure parent directories exist
-            parent_dir = os.path.dirname(file_path)
-            if parent_dir:
-                os.makedirs(parent_dir, exist_ok=True)
 
-            bytes_written = 0
-            checksum = ""
-            saved_path = file_path
+            if not self._is_path_allowed(file_path):
+                raise PermissionError(f"Access denied: '{file_path}' is outside allowed roots.")
 
-            # Attempt 1: MCP save_file tool with atomic=True
-            saved_via_mcp = False
-            try:
-                validation_result = await self._validate_file_path(file_path)
-                if validation_result.get("is_allowed", True):
-                    save_params = {"file_path": file_path, "content": content, "atomic": True}
-                    result = await self.call_mcp_tool(
-                        server_name="filesystem",
-                        tool_name="save_file",
-                        params=save_params
-                    )
-                    if isinstance(result, dict) and result.get("success"):
-                        bytes_written = result.get("bytes_written", len(content.encode("utf-8")))
-                        saved_path = result.get("file_path", file_path)
-                        checksum = result.get("checksum", hashlib.sha256(content.encode("utf-8")).hexdigest())
-                        saved_via_mcp = True
-            except Exception as mcp_err:
-                logger.warning(f"[{self.agent_id}] MCP filesystem call failed: {mcp_err}. Falling back to direct atomic write.")
-
-            # Attempt 2: Direct atomic write fallback
-            if not saved_via_mcp:
-                bytes_written, checksum = self._write_atomic_direct(file_path, content)
-                saved_path = file_path
+            # Direct atomic write
+            bytes_written, checksum = self._write_atomic_direct(file_path, content)
+            saved_path = str(Path(file_path).resolve())
 
             logger.info(f"[{self.agent_id}] ✅ Markdown saved: {saved_path} ({bytes_written} bytes, SHA-256: {checksum[:12]}...)")
 
@@ -250,15 +223,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             }
             meta_json_str = json.dumps(metadata, indent=2)
             try:
-                # Save metadata via MCP if possible, fallback to direct
-                if saved_via_mcp:
-                    await self.call_mcp_tool(
-                        server_name="filesystem",
-                        tool_name="save_file",
-                        params={"file_path": meta_path, "content": meta_json_str, "atomic": True}
-                    )
-                else:
-                    self._write_atomic_direct(meta_path, meta_json_str)
+                self._write_atomic_direct(meta_path, meta_json_str)
                 logger.info(f"[{self.agent_id}] 📄 Metadata sidecar saved: {meta_path}")
             except Exception as meta_err:
                 logger.warning(f"[{self.agent_id}] Non-fatal metadata sidecar error: {meta_err}")
@@ -269,14 +234,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             html_path = str(Path(saved_path).with_suffix(".html"))
             try:
                 html_content = self._generate_html_report(query, content, task_id, timestamp_str)
-                if saved_via_mcp:
-                    await self.call_mcp_tool(
-                        server_name="filesystem",
-                        tool_name="save_file",
-                        params={"file_path": html_path, "content": html_content, "atomic": True}
-                    )
-                else:
-                    self._write_atomic_direct(html_path, html_content)
+                self._write_atomic_direct(html_path, html_content)
                 logger.info(f"[{self.agent_id}] 🌐 HTML report saved: {html_path}")
             except Exception as html_err:
                 logger.warning(f"[{self.agent_id}] Non-fatal HTML export error: {html_err}")
@@ -401,17 +359,31 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
             logger.error(f"[{self.agent_id}] SQLite record registration error: {db_err}")
             return False
 
-    async def _validate_file_path(self, file_path: str) -> Dict:
-        """Validate file path using MCP filesystem server."""
+    @staticmethod
+    def _get_allowed_roots() -> List[Path]:
+        raw = os.getenv("ALLOWED_ROOTS", "output,temp,/app/output,/app/temp")
+        roots: List[Path] = []
+        for root_str in raw.split(","):
+            cleaned = root_str.strip()
+            if cleaned:
+                roots.append(Path(cleaned).resolve())
+        return roots
+
+    def _is_path_allowed(self, file_path: str) -> bool:
+        """Verify file_path resolves inside configured allowed roots and is not a symlink."""
         try:
-            result = await self.call_mcp_tool(
-                server_name="filesystem",
-                tool_name="validate_path",
-                params={"path": file_path}
-            )
-            return result if isinstance(result, dict) else {"is_allowed": True}
-        except Exception:
-            return {"is_allowed": True}
+            raw_path = Path(file_path)
+            if raw_path.is_symlink():
+                return False
+            target_path = raw_path.resolve()
+            for root in self._get_allowed_roots():
+                if target_path == root:
+                    return False
+                if target_path.is_relative_to(root):
+                    return True
+            return False
+        except (OSError, ValueError):
+            return False
 
     async def _send_status_update(self, status: str, progress: float = None, task_id: str = None):
         """Send status update to orchestrator."""
@@ -435,8 +407,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent, MCPClientMixin):
         return {
             "agent_type": "file_save_agent",
             "primary_function": "secure_file_operations",
-            "mcp_tools": ["save_file", "read_file", "list_directory", "get_file_info", "delete_file", "validate_path"],
             "supported_tasks": ["save_file"],
-            "features": "atomic_writes, sha256_checksums, metadata_sidecars, html_export, direct_write_fallback, sqlite_db_registration",
+            "features": "atomic_writes, sha256_checksums, metadata_sidecars, html_export, sqlite_db_registration",
             "async_capable": True
         }

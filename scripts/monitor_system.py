@@ -30,8 +30,7 @@ class SystemMonitor:
         self.monitoring_duration = monitoring_duration
         self.data_points = []
         self.endpoints = {
-            "primary_health": "http://localhost:8001/health",
-            "filesystem_health": "http://localhost:8002/health",
+            "agents_health": "http://localhost:8000/health",
         }
     
     async def get_endpoint_health(self) -> Dict[str, float]:

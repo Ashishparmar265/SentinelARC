@@ -29,23 +29,19 @@ class SystemHealthChecker:
     def __init__(self):
         self.docker_services = [
             "synapse-rabbitmq",
-            "synapse-primary-tooling", 
-            "synapse-filesystem",
-            "synapse-agents"
+            "synapse-agents",
+            "synapse-streamlit",
         ]
         
         self.http_endpoints = {
             "RabbitMQ Management": "http://localhost:15672",
-            "Primary Tooling Server": "http://localhost:8001/health",
-            "Filesystem Server": "http://localhost:8002/health"
+            "Agents API": "http://localhost:8000/health",
         }
         
         self.rabbitmq_config = {
             "host": "localhost",
             "port": 5672,
             "vhost": "/",
-            "username": "synapse",
-            "password": "synapse123"
         }
     
     def check_docker_containers(self) -> Dict[str, bool]:
@@ -173,7 +169,7 @@ class SystemHealthChecker:
             "docker-compose.yml",
             "requirements.txt",
             "src/agents/async_orchestrator.py",
-            "src/mcp_servers/fastapi_primary_server.py",
+            "src/web_fetch.py",
             "src/message_bus/rabbitmq_bus.py"
         ]
         

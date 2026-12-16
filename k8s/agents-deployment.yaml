@@ -40,16 +40,6 @@ spec:
             secretKeyRef:
               name: synapse-secrets
               key: INTERNAL_API_KEY
-        - name: PRIMARY_TOOLING_URL
-          valueFrom:
-            configMapKeyRef:
-              name: synapse-config
-              key: PRIMARY_TOOLING_URL
-        - name: FILESYSTEM_URL
-          valueFrom:
-            configMapKeyRef:
-              name: synapse-config
-              key: FILESYSTEM_URL
         - name: AGENT_POOL_SIZE
           valueFrom:
             configMapKeyRef:
@@ -130,6 +120,4 @@ spec:
         - -c
         - |
           until nc -z rabbitmq-service 5672; do echo waiting for rabbitmq; sleep 2; done;
-          until nc -z primary-server-service 8001; do echo waiting for primary-server; sleep 2; done;
-          until nc -z filesystem-server-service 8002; do echo waiting for filesystem-server; sleep 2; done;
           echo "All services ready"

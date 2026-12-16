@@ -17,52 +17,6 @@ services:
     networks:
       - synapse-network
 
-  primary-tooling-server:
-    build:
-      context: .
-      dockerfile: docker/mcp-servers.Dockerfile
-    container_name: synapse-primary-tooling
-    restart: always
-    environment:
-      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
-      - SERVER_PORT=8001
-      - SERVER_TYPE=primary_tooling
-      - METRICS_ENABLED=true
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
-      interval: 10s
-      retries: 3
-    networks:
-      - synapse-network
-
-  filesystem-server:
-    build:
-      context: .
-      dockerfile: docker/mcp-servers.Dockerfile
-    container_name: synapse-filesystem
-    restart: always
-    environment:
-      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
-      - SERVER_PORT=8002
-      - SERVER_TYPE=filesystem
-      - ALLOWED_ROOTS=/app/output,/app/temp
-      - METRICS_ENABLED=true
-    volumes:
-      - ./output:/app/output
-      - ./temp:/app/temp
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
-      interval: 10s
-      retries: 3
-    networks:
-      - synapse-network
-
   synapse-agents:
     build:
       context: .
@@ -74,9 +28,8 @@ services:
     restart: always
     environment:
       - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@127.0.0.1:5673/
-      - PRIMARY_TOOLING_URL=http://primary-tooling-server:8001
-      - FILESYSTEM_URL=http://filesystem-server:8002
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - ALLOWED_ROOTS=/app/output,/app/temp
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-llama3.1:8b}
       - METRICS_ENABLED=true
@@ -91,9 +44,7 @@ services:
       - ./logs:/app/logs
       - ./experimental_snapshots:/snapshots
     depends_on:
-      primary-tooling-server:
-        condition: service_healthy
-      filesystem-server:
+      rabbitmq:
         condition: service_healthy
     networks:
       - synapse-network
@@ -136,8 +87,6 @@ services:
     networks:
       - synapse-network
     depends_on:
-      - primary-tooling-server
-      - filesystem-server
       - synapse-agents
 
   grafana:

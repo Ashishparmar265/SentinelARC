@@ -8,123 +8,35 @@ Tests the running system via HTTP endpoints to validate Phase 1 functionality.
 import asyncio
 import aiohttp
 import json
+import os
 import time
 from datetime import datetime
 
-async def test_primary_tooling_server():
-    """Test Primary Tooling MCP Server endpoints."""
-    print("🔍 Testing Primary Tooling Server...")
-    
-    async with aiohttp.ClientSession() as session:
-        # Test health endpoint
-        print("  Testing health endpoint...")
-        async with session.get("http://localhost:8001/health") as resp:
-            if resp.status == 200:
-                health_data = await resp.json()
-                print(f"    ✅ Health: {health_data['status']} - {health_data['service']}")
-            else:
-                print(f"    ❌ Health check failed: {resp.status}")
-                return False
-        
-        # Test search endpoint
-        print("  Testing search web tool...")
-        search_payload = {
-            "query": "quantum computing and cryptography",
-            "max_results": 3
-        }
-        async with session.post("http://localhost:8001/tools/search_web", 
-                               json=search_payload) as resp:
-            if resp.status == 200:
-                search_data = await resp.json()
-                print(f"    ✅ Search found {len(search_data['results'])} results")
-                print(f"    📝 Sample: {search_data['results'][0]['title'][:50]}...")
-            else:
-                print(f"    ❌ Search failed: {resp.status}")
-                return False
-        
-        # Test streaming extraction
-        print("  Testing streaming extraction...")
-        extract_payload = {
-            "url": "https://example.com/quantum-crypto-current"
-        }
-        async with session.post("http://localhost:8001/tools/browse_and_extract",
-                               json=extract_payload) as resp:
-            if resp.status == 200:
-                print("    ✅ Streaming extraction started")
-                content = await resp.text()
-                if "event: result" in content:
-                    print("    ✅ Received extraction result")
-                else:
-                    print("    ⚠️  No final result in stream")
-            else:
-                print(f"    ❌ Extraction failed: {resp.status}")
-                return False
-    
-    return True
 
-async def test_filesystem_server():
-    """Test Filesystem MCP Server endpoints."""
-    print("🗂️  Testing Filesystem Server...")
-    
+async def test_agents_api():
+    """Test Agents FastAPI health endpoint."""
+    print("🔍 Testing Agents API...")
+    api_url = os.getenv("SYNAPSE_API_URL", "http://localhost:8000")
     async with aiohttp.ClientSession() as session:
-        # Test health endpoint
-        print("  Testing health endpoint...")
-        async with session.get("http://localhost:8002/health") as resp:
+        async with session.get(f"{api_url}/health") as resp:
             if resp.status == 200:
                 health_data = await resp.json()
-                print(f"    ✅ Health: {health_data['status']} - {health_data['service']}")
-                print(f"    📁 Allowed roots: {len(health_data['allowed_roots'])} configured")
-            else:
-                print(f"    ❌ Health check failed: {resp.status}")
-                return False
-        
-        # Test path validation
-        print("  Testing path validation...")
-        validation_payload = {
-            "path": "/app/output/test.txt"
-        }
-        async with session.post("http://localhost:8002/tools/validate_path",
-                               json=validation_payload) as resp:
-            if resp.status == 200:
-                validation_data = await resp.json()
-                if validation_data['is_allowed']:
-                    print("    ✅ Path validation successful")
-                else:
-                    print("    ❌ Path not allowed (this might be expected)")
-            else:
-                print(f"    ❌ Path validation failed: {resp.status}")
-                return False
-        
-        # Test file save
-        print("  Testing file save...")
-        save_payload = {
-            "file_path": "/app/output/integration_test.txt",
-            "content": f"Integration test run at {datetime.now().isoformat()}\nSystem validation successful!"
-        }
-        async with session.post("http://localhost:8002/tools/save_file",
-                               json=save_payload) as resp:
-            if resp.status == 200:
-                save_data = await resp.json()
-                print(f"    ✅ File saved: {save_data['bytes_written']} bytes")
-            else:
-                resp_text = await resp.text()
-                if "outside allowed roots" in resp_text:
-                    print("    ✅ Security validation working (path blocked)")
-                else:
-                    print(f"    ❌ File save failed: {resp.status} - {resp_text}")
-                    return False
-    
-    return True
+                print(f"    ✅ Health: {health_data.get('status')}")
+                return True
+            print(f"    ❌ Health check failed: {resp.status}")
+            return False
 
 async def test_rabbitmq_management():
     """Test RabbitMQ Management API."""
     print("🐰 Testing RabbitMQ Management...")
     
+    user = os.getenv("RABBITMQ_DEFAULT_USER", "guest")
+    password = os.getenv("RABBITMQ_DEFAULT_PASS", "guest")
     async with aiohttp.ClientSession() as session:
         try:
             # Test management interface
             async with session.get("http://localhost:15672/api/overview",
-                                  auth=aiohttp.BasicAuth("synapse", "synapse123")) as resp:
+                                  auth=aiohttp.BasicAuth(user, password)) as resp:
                 if resp.status == 200:
                     overview = await resp.json()
                     print(f"    ✅ RabbitMQ Management API accessible")
@@ -174,8 +86,7 @@ async def main():
     
     start_time = time.time()
     tests = [
-        ("Primary Tooling Server", test_primary_tooling_server),
-        ("Filesystem Server", test_filesystem_server),
+        ("Agents API", test_agents_api),
         ("RabbitMQ Management", test_rabbitmq_management),
         ("Agent Container", test_agent_container)
     ]

@@ -18,56 +18,6 @@ services:
       timeout: 30s
       retries: 3
 
-  # Primary Tooling MCP Server
-  primary-tooling-server:
-    build:
-      context: .
-      dockerfile: docker/mcp-servers.Dockerfile
-      args:
-        SERVER_TYPE: primary_tooling
-    container_name: synapse-primary-tooling
-    environment:
-      - SERVER_TYPE=primary_tooling
-      - PORT=8001
-      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
-    ports:
-      - "8001:8001"
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-  # Filesystem MCP Server
-  filesystem-server:
-    build:
-      context: .
-      dockerfile: docker/mcp-servers.Dockerfile
-      args:
-        SERVER_TYPE: filesystem
-    container_name: synapse-filesystem
-    environment:
-      - SERVER_TYPE=filesystem
-      - PORT=8002
-      - ALLOWED_ROOTS=/app/output,/app/temp
-      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
-    ports:
-      - "8002:8002"
-    volumes:
-      - ./output:/app/output
-      - ./temp:/app/temp
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
   # Main Synapse Agent Application
   synapse-agents:
     build:
@@ -78,19 +28,14 @@ services:
       - .env
     environment:
       - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
-      - PRIMARY_TOOLING_URL=http://primary-tooling-server:8001
-      - FILESYSTEM_URL=http://filesystem-server:8002
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - ALLOWED_ROOTS=/app/output,/app/temp
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
       - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-llama3.1:8b}
       - PYTHONPATH=/app
       - LOG_LEVEL=INFO
     depends_on:
       rabbitmq:
-        condition: service_healthy
-      primary-tooling-server:
-        condition: service_healthy
-      filesystem-server:
         condition: service_healthy
     volumes:
       - ./src:/app/src

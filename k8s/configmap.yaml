@@ -10,10 +10,6 @@ data:
   # RabbitMQ non-secret configuration (credentials belong in Secret 'synapse-secrets')
   RABBITMQ_DEFAULT_VHOST: "/"
   
-  # MCP Server URLs
-  PRIMARY_TOOLING_URL: "http://primary-server-service:8001"
-  FILESYSTEM_URL: "http://filesystem-server-service:8002"
-  
   # Performance Optimization Settings
   UVICORN_WORKERS: "2"
   UVICORN_WORKER_CONNECTIONS: "1000"

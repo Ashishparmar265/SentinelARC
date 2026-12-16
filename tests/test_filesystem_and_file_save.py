@@ -1,128 +1,79 @@
 """
-Unit tests for Filesystem MCP Server and Async File Save Agent Enhancements.
-Tests atomic writes, SHA-256 checksum integrity, MCP tools suite, and multi-format exports.
+Unit tests for AsyncFileSaveAgent direct atomic persistence, SHA-256 checksums,
+metadata sidecars, HTML export, and DB migrations.
 """
 
-import os
-import sys
-import json
 import hashlib
-import tempfile
-import asyncio
+import json
+import os
+import sqlite3
 from pathlib import Path
 
-# Add project root to path
-PROJECT_ROOT = Path(__file__).parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+from sqlalchemy import create_engine, text
 
-from src.protocols.mcp_schemas import (
-    SaveFileParams, ReadFileParams, ListDirectoryParams,
-    GetFileInfoParams, DeleteFileParams
-)
-from src.mcp_servers.fastapi_filesystem_server import create_filesystem_app
 from src.agents.async_file_save_agent import AsyncFileSaveAgent
-from src.database import init_db, SessionLocal, Report, engine
-from fastapi.testclient import TestClient
+from src.database import SessionLocal, Report
+from src.protocols.acp_schema import ACPMessage, ACPMsgType, TaskAssignPayload
 
 
-def test_mcp_filesystem_suite(tmp_path, monkeypatch):
-    """Verify all MCP filesystem server endpoints."""
-    monkeypatch.setenv("ALLOWED_ROOTS", str(tmp_path))
-    app = create_filesystem_app()
-    client = TestClient(app)
+async def test_file_save_agent_direct_atomic_persistence(tmp_path, monkeypatch, fake_bus, temp_db):
+    """Verify AsyncFileSaveAgent writes markdown, .meta.json, and .html directly and registers DB."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ALLOWED_ROOTS", str(tmp_path / "output"))
 
-    # 1. Health check
-    res = client.get("/health")
-    assert res.status_code == 200
-    health_data = res.json()
-    assert health_data["status"] == "healthy"
-    assert "save_file" in health_data["tools"]
-    assert "read_file" in health_data["tools"]
-    assert "list_directory" in health_data["tools"]
-    assert "get_file_info" in health_data["tools"]
-    assert "delete_file" in health_data["tools"]
-
-    # 2. Save file with atomic write and SHA-256 checksum
-    test_file = os.path.join(str(tmp_path), "reports", "test_report.md")
-    content = "# Test Academic Report\n\nThis is a verified research report."
+    agent = AsyncFileSaveAgent("file_save_agent", fake_bus)
+    content = "# Verified Report\n\nDirect atomic persistence without external filesystem server."
     expected_checksum = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
-    save_res = client.post("/tools/save_file", json={
-        "file_path": test_file,
-        "content": content,
-        "atomic": True
-    })
-    assert save_res.status_code == 200, save_res.text
-    save_data = save_res.json()
-    assert save_data["success"] is True
-    assert save_data["bytes_written"] == len(content.encode("utf-8"))
+    await agent.handle_message(
+        ACPMessage(
+            sender_id="orchestrator",
+            receiver_id="file_save_agent",
+            msg_type=ACPMsgType.TASK_ASSIGN,
+            payload=TaskAssignPayload(
+                task_type="save_file",
+                task_data={
+                    "content": content,
+                    "query": "Direct Atomic Save",
+                    "user_id": 7,
+                    "task_id": "t_c1_save",
+                    "sources": [{"title": "Paper 1", "url": "https://example.org/1"}],
+                },
+            ).model_dump(),
+        )
+    )
+
+    submit_msgs = [m for m in fake_bus.messages if m.msg_type == ACPMsgType.DATA_SUBMIT]
+    assert len(submit_msgs) == 1
+    save_data = submit_msgs[0].payload["data"]
+    saved_md = Path(save_data["file_path"])
+    saved_meta = Path(save_data["meta_path"])
+    saved_html = Path(save_data["html_path"])
+
+    assert saved_md.exists()
+    assert saved_meta.exists()
+    assert saved_html.exists()
+    assert saved_md.read_text(encoding="utf-8") == content
     assert save_data["checksum"] == expected_checksum
-    assert save_data["is_atomic"] is True
-    assert os.path.exists(test_file)
 
-    # 3. Read file
-    read_res = client.post("/tools/read_file", json={"file_path": test_file})
-    assert read_res.status_code == 200, read_res.text
-    read_data = read_res.json()
-    assert read_data["success"] is True
-    assert read_data["content"] == content
-    assert read_data["checksum"] == expected_checksum
-    assert read_data["total_size"] == len(content.encode("utf-8"))
+    meta = json.loads(saved_meta.read_text(encoding="utf-8"))
+    assert meta["checksum"] == expected_checksum
+    assert meta["query"] == "Direct Atomic Save"
+    assert meta["task_id"] == "t_c1_save"
 
-    # 4. Read file with offset / max_bytes
-    partial_res = client.post("/tools/read_file", json={
-        "file_path": test_file,
-        "offset": 2,
-        "max_bytes": 4
-    })
-    assert partial_res.status_code == 200
-    assert partial_res.json()["content"] == "Test"
-
-    # 5. Get file info
-    info_res = client.post("/tools/get_file_info", json={"file_path": test_file})
-    assert info_res.status_code == 200
-    info_data = info_res.json()
-    assert info_data["exists"] is True
-    assert info_data["is_dir"] is False
-    assert info_data["checksum"] == expected_checksum
-    assert info_data["size"] == len(content.encode("utf-8"))
-
-    # 6. List directory
-    list_res = client.post("/tools/list_directory", json={
-        "directory_path": os.path.join(str(tmp_path), "reports"),
-        "pattern": "*.md"
-    })
-    assert list_res.status_code == 200
-    list_data = list_res.json()
-    assert list_data["total_items"] == 1
-    assert list_data["items"][0]["name"] == "test_report.md"
-
-    # 7. Security: Traversal attack rejection
-    malicious_path = os.path.join(str(tmp_path), "..", "secret.txt")
-    sec_res = client.post("/tools/save_file", json={
-        "file_path": malicious_path,
-        "content": "hacked"
-    })
-    assert sec_res.status_code == 403, "Directory traversal must be blocked"
-
-    # 8. Delete file
-    del_res = client.post("/tools/delete_file", json={"file_path": test_file})
-    assert del_res.status_code == 200
-    assert del_res.json()["deleted"] is True
-    assert not os.path.exists(test_file)
-
-    # 9. Security: Root deletion prevented
-    root_del_res = client.post("/tools/delete_file", json={"file_path": str(tmp_path)})
-    assert root_del_res.status_code in [400, 403], "Cannot delete root directory"
+    db = SessionLocal()
+    row = db.query(Report).filter(Report.user_id == 7).first()
+    db.close()
+    assert row is not None
+    assert row.checksum == expected_checksum
 
 
 def test_file_save_agent_components(tmp_path, monkeypatch, fake_bus, temp_db):
-    """Verify FileSaveAgent atomic fallback, HTML export, metadata sidecar, and DB insertion."""
+    """Verify FileSaveAgent atomic write helper, HTML export, and DB insertion."""
     monkeypatch.chdir(tmp_path)
 
     agent = AsyncFileSaveAgent("test_file_save_agent", fake_bus, {})
 
-    # Test atomic fallback write
     test_path = os.path.join(str(tmp_path), "out", "sample.md")
     sample_text = "# Sample Article\n\nContent for testing atomic writes."
     bytes_w, chk = agent._write_atomic_direct(test_path, sample_text)
@@ -132,31 +83,30 @@ def test_file_save_agent_components(tmp_path, monkeypatch, fake_bus, temp_db):
     with open(test_path, "r", encoding="utf-8") as f:
         assert f.read() == sample_text
 
-    # Test HTML report generation
     html = agent._generate_html_report(
         query="Deep Learning Synthesis",
         content=sample_text,
         task_id="task-12345",
-        timestamp_str="20261114_120000"
+        timestamp_str="20261114_120000",
     )
     assert "<!DOCTYPE html>" in html
     assert "Deep Learning Synthesis" in html
     assert "task-12345" in html
 
-    # Test DB registration into temp_db via get_sqlite_path()
     agent._persist_db_record(
         user_id=42,
         file_path=test_path,
         query="AI in Medicine",
         file_size=bytes_w,
         checksum=chk,
-        meta_file_path=os.path.join(str(tmp_path), "out", "sample.meta.json")
+        meta_file_path=os.path.join(str(tmp_path), "out", "sample.meta.json"),
     )
 
-    import sqlite3
     conn = sqlite3.connect(str(temp_db))
-    rows = conn.execute("SELECT user_id, query, checksum FROM reports WHERE user_id = 42").fetchall()
-    conn.close()
+    try:
+        rows = conn.execute("SELECT user_id, query, checksum FROM reports WHERE user_id = 42").fetchall()
+    finally:
+        conn.close()
     assert len(rows) == 1
     assert rows[0] == (42, "AI in Medicine", chk)
 
@@ -164,32 +114,31 @@ def test_file_save_agent_components(tmp_path, monkeypatch, fake_bus, temp_db):
 def test_database_migration(tmp_path, monkeypatch):
     """Verify database init and automatic migration for newly added columns."""
     test_db = os.path.join(str(tmp_path), "legacy.db")
-    import sqlite3
     conn = sqlite3.connect(test_db)
-    # Create legacy table without new columns
-    conn.execute("""
-        CREATE TABLE reports (
-            id INTEGER PRIMARY KEY,
-            user_id INTEGER,
-            file_path TEXT,
-            query TEXT,
-            created_at TIMESTAMP
+    try:
+        conn.execute(
+            """
+            CREATE TABLE reports (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER,
+                file_path TEXT,
+                query TEXT,
+                created_at TIMESTAMP
+            )
+            """
         )
-    """)
-    conn.commit()
-    conn.close()
+        conn.commit()
+    finally:
+        conn.close()
 
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{test_db}")
-    from sqlalchemy import create_engine, text
     test_engine = create_engine(f"sqlite:///{test_db}")
 
-    # Run migration check
     with test_engine.connect() as c:
         res = c.execute(text("PRAGMA table_info(reports)"))
         cols = {row[1] for row in res.fetchall()}
         assert "checksum" not in cols
-        
-        # Apply migration
+
         if "file_size" not in cols:
             c.execute(text("ALTER TABLE reports ADD COLUMN file_size INTEGER DEFAULT 0"))
         if "checksum" not in cols:
@@ -207,10 +156,3 @@ def test_database_migration(tmp_path, monkeypatch):
         assert "meta_file_path" in cols2
         assert "format" in cols2
     test_engine.dispose()
-
-
-if __name__ == "__main__":
-    test_mcp_filesystem_suite()
-    test_file_save_agent_components()
-    test_database_migration()
-    print("\n🎉 ALL UNIT TESTS PASSED SUCCESSFULLY!")

@@ -236,6 +236,31 @@ def init_db():
                     text("INSERT INTO schema_migrations (name) VALUES (:name)"),
                     {"name": mig_name},
                 )
+
+            # One-time migration (C1): purge mock MCP placeholder entries from document_cache
+            doc_table = conn.execute(
+                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='document_cache'")
+            ).fetchone()
+            if doc_table:
+                c1_mig = "c1_purge_mock_document_cache_v1"
+                c1_row = conn.execute(
+                    text("SELECT 1 FROM schema_migrations WHERE name = :name"),
+                    {"name": c1_mig},
+                ).fetchone()
+                if not c1_row:
+                    del_res = conn.execute(
+                        text("DELETE FROM document_cache WHERE content LIKE '%This is extracted content from%'")
+                    )
+                    removed_count = del_res.rowcount if del_res.rowcount is not None and del_res.rowcount >= 0 else 0
+                    logger.info(
+                        "[Database] Migration %s: removed %d mock document_cache row(s).",
+                        c1_mig,
+                        removed_count,
+                    )
+                    conn.execute(
+                        text("INSERT INTO schema_migrations (name) VALUES (:name)"),
+                        {"name": c1_mig},
+                    )
             conn.commit()
     except Exception as e:
         print(f"[Database] Migration check: {e}")

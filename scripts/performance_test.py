@@ -48,18 +48,8 @@ class PerformanceTester:
     
     def __init__(self):
         self.endpoints = {
-            "primary_health": "http://localhost:8001/health",
-            "filesystem_health": "http://localhost:8002/health", 
-            "primary_search": "http://localhost:8001/tools/search_web",
-            "filesystem_save": "http://localhost:8002/tools/save_file",
+            "agents_health": "http://localhost:8000/health",
             "rabbitmq_overview": "http://localhost:15672/api/overview"
-        }
-        
-        self.test_payloads = {
-            "search_simple": {"query": "machine learning", "max_results": 3},
-            "search_complex": {"query": "quantum computing cryptography blockchain artificial intelligence", "max_results": 5},
-            "file_save_small": {"file_path": "/app/output/perf_test_small.txt", "content": "Small test file"},
-            "file_save_large": {"file_path": "/app/output/perf_test_large.txt", "content": "Large test content\n" * 1000}
         }
 
     async def measure_response_time(self, session: aiohttp.ClientSession, 
@@ -191,21 +181,14 @@ class PerformanceTester:
         """Test performance of all key endpoints."""
         print("🎯 Testing Endpoint Performance...")
         
+        import os
+        rmq_user = os.getenv("RABBITMQ_DEFAULT_USER", "guest")
+        rmq_pass = os.getenv("RABBITMQ_DEFAULT_PASS", "guest")
         test_configs = [
             # Health checks - light load
-            ("Primary Health Check", self.endpoints["primary_health"], "GET", None, None, 5, 20),
-            ("Filesystem Health Check", self.endpoints["filesystem_health"], "GET", None, None, 5, 20),
-            
-            # Search endpoints - medium load
-            ("Simple Search", self.endpoints["primary_search"], "POST", self.test_payloads["search_simple"], None, 10, 50),
-            ("Complex Search", self.endpoints["primary_search"], "POST", self.test_payloads["search_complex"], None, 8, 40),
-            
-            # File operations - heavy load
-            ("Small File Save", self.endpoints["filesystem_save"], "POST", self.test_payloads["file_save_small"], None, 15, 60),
-            ("Large File Save", self.endpoints["filesystem_save"], "POST", self.test_payloads["file_save_large"], None, 5, 20),
-            
+            ("Agents API Health Check", self.endpoints["agents_health"], "GET", None, None, 5, 20),
             # RabbitMQ API
-            ("RabbitMQ API", self.endpoints["rabbitmq_overview"], "GET", None, aiohttp.BasicAuth("synapse", "synapse123"), 3, 15)
+            ("RabbitMQ API", self.endpoints["rabbitmq_overview"], "GET", None, aiohttp.BasicAuth(rmq_user, rmq_pass), 3, 15)
         ]
         
         results = []
