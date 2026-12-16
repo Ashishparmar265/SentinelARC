@@ -1,3 +1,4 @@
+import html
 import os
 from pathlib import Path
 import re
@@ -40,6 +41,17 @@ STAGE_LABELS = {
     "completed": "Completed",
 }
 TERMINAL_STATUSES = {"completed", "failed", "timed_out", "cancelled"}
+
+
+def format_checksum_badge(checksum: Optional[str]) -> str:
+    """Return checksum badge HTML only when a real checksum exists."""
+    if not isinstance(checksum, str):
+        return ""
+    cleaned = checksum.strip()
+    if not cleaned:
+        return ""
+    safe_prefix = html.escape(cleaned[:12], quote=True)
+    return f'<span class="meta-tag checksum-badge">🔒 SHA-256: {safe_prefix}...</span>'
 
 
 def compute_stepper_state(stage: Optional[str], status: Optional[str]) -> Dict[str, Any]:
@@ -1137,16 +1149,17 @@ def main():
                 with st.chat_message("assistant"):
                     with st.container(border=True):
                         # Header with badges
+                        checksum_badge_html = format_checksum_badge(checksum)
                         st.markdown(
                             f"""
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                               <div>
-                                <span style="font-weight: 700; font-size: 16px; color: #0f172a;">📄 {path.name}</span>
+                                <span style="font-weight: 700; font-size: 16px; color: #0f172a;">📄 {html.escape(path.name, quote=True)}</span>
                               </div>
                               <div>
                                 <span class="meta-tag">📝 {word_count} words</span>
                                 <span class="meta-tag">📚 {sources_count} sources</span>
-                                <span class="meta-tag checksum-badge">🔒 SHA-256: {checksum[:12] if checksum else 'Verified'}...</span>
+                                {checksum_badge_html}
                               </div>
                             </div>
                             """,
