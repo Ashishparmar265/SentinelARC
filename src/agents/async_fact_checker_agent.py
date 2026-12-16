@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import sqlite3
+from contextlib import closing
 from typing import Any, Dict, List, Optional, Tuple
 import requests
 
@@ -223,7 +224,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         """Initialize SQLite fact-check cache table."""
         try:
             db_path = get_sqlite_path()
-            with sqlite3.connect(db_path, timeout=10.0) as conn:
+            with closing(sqlite3.connect(db_path, timeout=10.0)) as conn, conn:
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS fact_check_cache (
@@ -247,7 +248,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
     def _check_fact_cache(self, claim_hash: str) -> Optional[Dict[str, Any]]:
         """Look up existing verification in SQLite cache enforcing TTL."""
         try:
-            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
+            with closing(sqlite3.connect(get_sqlite_path(), timeout=5.0)) as conn, conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at FROM fact_check_cache WHERE claim_hash = ?",
@@ -276,7 +277,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         if not res or res.get("is_fallback") or not res.get("nli_verdict"):
             return
         try:
-            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
+            with closing(sqlite3.connect(get_sqlite_path(), timeout=5.0)) as conn, conn:
                 conn.execute(
                     """INSERT OR REPLACE INTO fact_check_cache
                        (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at)

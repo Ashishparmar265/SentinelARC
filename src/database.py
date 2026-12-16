@@ -1,6 +1,7 @@
 import logging
 import os
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any, List, Optional
 
@@ -96,13 +97,8 @@ def migrate_legacy_db_if_needed(
             parent = os.path.dirname(target)
             if parent:
                 os.makedirs(parent, exist_ok=True)
-            src_conn = sqlite3.connect(src)
-            dst_conn = sqlite3.connect(target)
-            try:
+            with closing(sqlite3.connect(src)) as src_conn, closing(sqlite3.connect(target)) as dst_conn:
                 src_conn.backup(dst_conn)
-            finally:
-                dst_conn.close()
-                src_conn.close()
             logger.info(f"[Database] Migrated legacy SQLite database from '{src}' to '{target}'")
             return True
     return False

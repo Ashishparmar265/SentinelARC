@@ -18,6 +18,7 @@ import re
 import json
 import hashlib
 import sqlite3
+from contextlib import closing
 from typing import Dict, List, Any, Optional, Tuple
 import requests
 
@@ -78,26 +79,24 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         """Initialize SQLite document cache table (replacing legacy incompatible schema if needed)."""
         try:
             target_db = get_sqlite_path()
-            conn = sqlite3.connect(target_db, timeout=5)
-            cursor = conn.cursor()
-            cols = {row[1] for row in cursor.execute("PRAGMA table_info(document_cache)").fetchall()}
-            if cols and ("doc_hash" not in cols or "created_at" not in cols):
-                cursor.execute("DROP TABLE document_cache")
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS document_cache (
-                    doc_hash TEXT PRIMARY KEY,
-                    url TEXT,
-                    title TEXT,
-                    content TEXT,
-                    word_count INTEGER,
-                    sections_json TEXT,
-                    benchmarks_json TEXT,
-                    method TEXT,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            conn.commit()
-            conn.close()
+            with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
+                cursor = conn.cursor()
+                cols = {row[1] for row in cursor.execute("PRAGMA table_info(document_cache)").fetchall()}
+                if cols and ("doc_hash" not in cols or "created_at" not in cols):
+                    cursor.execute("DROP TABLE document_cache")
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS document_cache (
+                        doc_hash TEXT PRIMARY KEY,
+                        url TEXT,
+                        title TEXT,
+                        content TEXT,
+                        word_count INTEGER,
+                        sections_json TEXT,
+                        benchmarks_json TEXT,
+                        method TEXT,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Document cache init notice: {e}")
 
@@ -108,38 +107,35 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         try:
             target_db = get_sqlite_path()
             doc_hash = hashlib.sha256(key.strip().lower().encode()).hexdigest()
-            conn = sqlite3.connect(target_db, timeout=5)
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT url, title, content, word_count, sections_json, benchmarks_json, method, created_at FROM document_cache WHERE doc_hash = ?",
-                (doc_hash,)
-            )
-            row = cursor.fetchone()
-            if row:
-                url, title, content, word_count, sections_json, benchmarks_json, method, created_at = row
-                ttl_hours = get_cache_ttl_hours("DOC_CACHE_TTL_HOURS", 24.0)
-                if (
-                    content
-                    and MOCK_EXTRACTION_MARKER not in content
-                    and method != "abstract_fallback"
-                    and is_cache_fresh(created_at, ttl_hours)
-                ):
-                    conn.close()
-                    logger.info(f"[{self.agent_id}] ⚡ DocCache HIT for '{title[:35]}' ({word_count} words).")
-                    return {
-                        "url": url,
-                        "title": title,
-                        "content": content,
-                        "word_count": word_count,
-                        "sections": json.loads(sections_json) if sections_json else {},
-                        "numerical_benchmarks": json.loads(benchmarks_json) if benchmarks_json else [],
-                        "extraction_successful": True,
-                        "used_fallback": False,
-                        "method": f"{method}_cached"
-                    }
-                cursor.execute("DELETE FROM document_cache WHERE doc_hash = ?", (doc_hash,))
-                conn.commit()
-            conn.close()
+            with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT url, title, content, word_count, sections_json, benchmarks_json, method, created_at FROM document_cache WHERE doc_hash = ?",
+                    (doc_hash,)
+                )
+                row = cursor.fetchone()
+                if row:
+                    url, title, content, word_count, sections_json, benchmarks_json, method, created_at = row
+                    ttl_hours = get_cache_ttl_hours("DOC_CACHE_TTL_HOURS", 24.0)
+                    if (
+                        content
+                        and MOCK_EXTRACTION_MARKER not in content
+                        and method != "abstract_fallback"
+                        and is_cache_fresh(created_at, ttl_hours)
+                    ):
+                        logger.info(f"[{self.agent_id}] ⚡ DocCache HIT for '{title[:35]}' ({word_count} words).")
+                        return {
+                            "url": url,
+                            "title": title,
+                            "content": content,
+                            "word_count": word_count,
+                            "sections": json.loads(sections_json) if sections_json else {},
+                            "numerical_benchmarks": json.loads(benchmarks_json) if benchmarks_json else [],
+                            "extraction_successful": True,
+                            "used_fallback": False,
+                            "method": f"{method}_cached"
+                        }
+                    cursor.execute("DELETE FROM document_cache WHERE doc_hash = ?", (doc_hash,))
         except Exception as e:
             logger.debug(f"[{self.agent_id}] DocCache lookup notice: {e}")
         return None
@@ -157,25 +153,23 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         try:
             target_db = get_sqlite_path()
             doc_hash = hashlib.sha256(key.strip().lower().encode()).hexdigest()
-            conn = sqlite3.connect(target_db, timeout=5)
-            cursor = conn.cursor()
-            cursor.execute("""
-                INSERT OR REPLACE INTO document_cache 
-                (doc_hash, url, title, content, word_count, sections_json, benchmarks_json, method, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                doc_hash,
-                doc_data.get("url", ""),
-                doc_data.get("title", ""),
-                doc_data.get("content", ""),
-                doc_data.get("word_count", 0),
-                json.dumps(doc_data.get("sections", {})),
-                json.dumps(doc_data.get("numerical_benchmarks", [])),
-                doc_data.get("method", "extracted"),
-                utc_timestamp_str(),
-            ))
-            conn.commit()
-            conn.close()
+            with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    INSERT OR REPLACE INTO document_cache 
+                    (doc_hash, url, title, content, word_count, sections_json, benchmarks_json, method, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    doc_hash,
+                    doc_data.get("url", ""),
+                    doc_data.get("title", ""),
+                    doc_data.get("content", ""),
+                    doc_data.get("word_count", 0),
+                    json.dumps(doc_data.get("sections", {})),
+                    json.dumps(doc_data.get("numerical_benchmarks", [])),
+                    doc_data.get("method", "extracted"),
+                    utc_timestamp_str(),
+                ))
         except Exception as e:
             logger.debug(f"[{self.agent_id}] DocCache store notice: {e}")
     

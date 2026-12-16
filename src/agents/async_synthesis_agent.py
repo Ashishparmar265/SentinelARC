@@ -22,6 +22,7 @@ import os
 import re
 import sqlite3
 import hashlib
+from contextlib import closing
 from typing import Dict, List, Any, Optional
 from groq import AsyncGroq
 from .async_base_agent import AsyncBaseAgent
@@ -55,7 +56,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     def _init_synthesis_cache(self):
         """Initialize SQLite report synthesis cache table."""
         try:
-            with sqlite3.connect(get_sqlite_path(), timeout=10.0) as conn:
+            with closing(sqlite3.connect(get_sqlite_path(), timeout=10.0)) as conn, conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS synthesis_cache (
                         query_hash TEXT PRIMARY KEY,
@@ -73,7 +74,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     def _check_synthesis_cache(self, query_hash: str) -> Optional[Dict[str, Any]]:
         """Look up existing synthesis report in SQLite cache enforcing TTL and non-empty content."""
         try:
-            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
+            with closing(sqlite3.connect(get_sqlite_path(), timeout=5.0)) as conn, conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT report_content, word_count, sources_count, cached_at FROM synthesis_cache WHERE query_hash = ?",
@@ -123,7 +124,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
         if is_fallback or self._is_fallback_or_error_report(content):
             return
         try:
-            with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
+            with closing(sqlite3.connect(get_sqlite_path(), timeout=5.0)) as conn, conn:
                 conn.execute(
                     """INSERT OR REPLACE INTO synthesis_cache 
                        (query_hash, query, report_content, word_count, sources_count, cached_at)

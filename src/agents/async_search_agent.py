@@ -22,6 +22,7 @@ import json
 import hashlib
 import sqlite3
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 
@@ -70,18 +71,15 @@ class AsyncSearchAgent(AsyncBaseAgent):
         """Initialize SQLite search cache table."""
         try:
             target_db = get_sqlite_path()
-            conn = sqlite3.connect(target_db, timeout=5)
-            cursor = conn.cursor()
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS search_cache (
-                    query_hash TEXT PRIMARY KEY,
-                    query TEXT,
-                    results_json TEXT,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            conn.commit()
-            conn.close()
+            with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS search_cache (
+                        query_hash TEXT PRIMARY KEY,
+                        query TEXT,
+                        results_json TEXT,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Search cache init notice: {e}")
 
@@ -90,24 +88,21 @@ class AsyncSearchAgent(AsyncBaseAgent):
         try:
             target_db = get_sqlite_path()
             q_hash = hashlib.sha256(query.strip().lower().encode()).hexdigest()
-            conn = sqlite3.connect(target_db, timeout=5)
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT results_json, created_at FROM search_cache WHERE query_hash = ?",
-                (q_hash,)
-            )
-            row = cursor.fetchone()
-            if row:
-                results_json, created_at = row
-                ttl_hours = get_cache_ttl_hours("SEARCH_CACHE_TTL_HOURS", 24.0)
-                papers = json.loads(results_json) if results_json else []
-                if papers and is_cache_fresh(created_at, ttl_hours):
-                    conn.close()
-                    logger.info(f"[{self.agent_id}] ⚡ Cache HIT for query '{query[:40]}' ({len(papers)} papers cached).")
-                    return papers
-                cursor.execute("DELETE FROM search_cache WHERE query_hash = ?", (q_hash,))
-                conn.commit()
-            conn.close()
+            with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT results_json, created_at FROM search_cache WHERE query_hash = ?",
+                    (q_hash,)
+                )
+                row = cursor.fetchone()
+                if row:
+                    results_json, created_at = row
+                    ttl_hours = get_cache_ttl_hours("SEARCH_CACHE_TTL_HOURS", 24.0)
+                    papers = json.loads(results_json) if results_json else []
+                    if papers and is_cache_fresh(created_at, ttl_hours):
+                        logger.info(f"[{self.agent_id}] ⚡ Cache HIT for query '{query[:40]}' ({len(papers)} papers cached).")
+                        return papers
+                    cursor.execute("DELETE FROM search_cache WHERE query_hash = ?", (q_hash,))
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Cache lookup error: {e}")
         return None
@@ -122,14 +117,11 @@ class AsyncSearchAgent(AsyncBaseAgent):
         try:
             target_db = get_sqlite_path()
             q_hash = hashlib.sha256(query.strip().lower().encode()).hexdigest()
-            conn = sqlite3.connect(target_db, timeout=5)
-            cursor = conn.cursor()
-            cursor.execute(
-                "INSERT OR REPLACE INTO search_cache (query_hash, query, results_json, created_at) VALUES (?, ?, ?, ?)",
-                (q_hash, query.strip().lower(), json.dumps(papers), utc_timestamp_str())
-            )
-            conn.commit()
-            conn.close()
+            with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO search_cache (query_hash, query, results_json, created_at) VALUES (?, ?, ?, ?)",
+                    (q_hash, query.strip().lower(), json.dumps(papers), utc_timestamp_str())
+                )
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Cache store error: {e}")
 

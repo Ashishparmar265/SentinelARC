@@ -13,8 +13,10 @@ import logging
 import os
 import re
 import hashlib
+import sqlite3
 import tempfile
 import uuid
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -326,33 +328,30 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
             return False
 
         try:
-            import sqlite3
             target_db = get_sqlite_path()
 
             clean_rel_path = file_path.replace("/app/", "")
             clean_meta_path = meta_file_path.replace("/app/", "") if meta_file_path else None
 
-            conn = sqlite3.connect(target_db, timeout=10)
-            cursor = conn.cursor()
-            
-            # Inspect columns to support both upgraded and legacy tables
-            cursor.execute("PRAGMA table_info(reports)")
-            cols = {row[1] for row in cursor.fetchall()}
+            with closing(sqlite3.connect(target_db, timeout=10)) as conn, conn:
+                cursor = conn.cursor()
+                
+                # Inspect columns to support both upgraded and legacy tables
+                cursor.execute("PRAGMA table_info(reports)")
+                cols = {row[1] for row in cursor.fetchall()}
 
-            if "checksum" in cols:
-                cursor.execute(
-                    """INSERT INTO reports 
-                       (user_id, file_path, query, file_size, checksum, meta_file_path, format, created_at) 
-                       VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
-                    (uid, clean_rel_path, query, file_size, checksum, clean_meta_path, "markdown")
-                )
-            else:
-                cursor.execute(
-                    "INSERT INTO reports (user_id, file_path, query, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
-                    (uid, clean_rel_path, query)
-                )
-            conn.commit()
-            conn.close()
+                if "checksum" in cols:
+                    cursor.execute(
+                        """INSERT INTO reports 
+                           (user_id, file_path, query, file_size, checksum, meta_file_path, format, created_at) 
+                           VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                        (uid, clean_rel_path, query, file_size, checksum, clean_meta_path, "markdown")
+                    )
+                else:
+                    cursor.execute(
+                        "INSERT INTO reports (user_id, file_path, query, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                        (uid, clean_rel_path, query)
+                    )
             logger.info(f"[{self.agent_id}] 🗄️ Database Report record registered via sqlite3 (User: {uid}, Path: {clean_rel_path})")
             return True
         except Exception as db_err:
