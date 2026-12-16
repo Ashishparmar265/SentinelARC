@@ -1,0 +1,43 @@
+# Development override: bind-mount source code for live edits without image rebuilds.
+# Usage:
+#   docker compose -f docker-compose.optimized.yml -f docker-compose.dev.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+
+services:
+  synapse-agents:
+    volumes:
+      - ./src:/app/src
+      - ./async_main.py:/app/async_main.py
+
+  worker-orchestrator:
+    volumes:
+      - ./src:/app/src
+
+  worker-search:
+    volumes:
+      - ./src:/app/src
+
+  worker-extraction:
+    volumes:
+      - ./src:/app/src
+
+  worker-grounding:
+    volumes:
+      - ./src:/app/src
+
+  worker-synthesis:
+    volumes:
+      - ./src:/app/src
+
+  worker-file-save:
+    volumes:
+      - ./src:/app/src
+
+  worker-logger:
+    volumes:
+      - ./src:/app/src
+
+  synapse-streamlit:
+    volumes:
+      - ./src:/app/src
+      - ./streamlit_app.py:/app/streamlit_app.py

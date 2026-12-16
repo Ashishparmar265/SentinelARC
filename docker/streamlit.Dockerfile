@@ -11,7 +11,8 @@ COPY docker/requirements-streamlit.txt ./requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r requirements.txt
 
-# Copy the dashboard app + theme config
+# Copy the dashboard app + shared backend helpers + theme config
+COPY src/ ./src/
 COPY streamlit_app.py .
 COPY .streamlit/ .streamlit/
 RUN mkdir -p /app/data /app/output /app/temp

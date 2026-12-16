@@ -38,8 +38,6 @@ services:
       rabbitmq:
         condition: service_healthy
     volumes:
-      - ./src:/app/src
-      - ./async_main.py:/app/async_main.py
       - ./data:/app/data
       - ./output:/app/output
       - ./temp:/app/temp
@@ -208,8 +206,6 @@ services:
     ports:
       - "8501:8501"
     volumes:
-      - ./streamlit_app.py:/app/streamlit_app.py
-      - ./src:/app/src
       - ./data:/app/data
       - ./output:/app/output
       - ./temp:/app/temp
