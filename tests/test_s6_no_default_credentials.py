@@ -15,11 +15,19 @@ def test_no_synapse123_in_runtime_configs_or_docs():
         root / ".env.example",
         root / "docs" / "ENVIRONMENT_VARIABLES.md",
     ]
-    files_to_check.extend((root / "k8s").glob("*.yaml"))
+    files_to_check.extend((root / "deploy" / "k8s-experimental").glob("*.yaml"))
 
     for path in files_to_check:
         text = path.read_text(encoding="utf-8")
         assert "synapse123" not in text, f"Found hardcoded default password in {path}"
+
+
+def test_k8s_manifests_moved_to_experimental_dir():
+    root = Path(__file__).resolve().parent.parent
+    assert not (root / "k8s").exists()
+    readme = root / "deploy" / "k8s-experimental" / "README.md"
+    assert readme.exists()
+    assert "unmaintained" in readme.read_text(encoding="utf-8").lower()
 
 
 async def test_initialize_system_requires_rabbitmq_url(monkeypatch):
