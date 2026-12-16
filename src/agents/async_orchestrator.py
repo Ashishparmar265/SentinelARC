@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_STAGE_TIMEOUTS = {
     "search": ("STAGE_TIMEOUT_SEARCH", 30),
     "extraction": ("STAGE_TIMEOUT_EXTRACTION", 90),
-    "fact_check": ("STAGE_TIMEOUT_FACT_CHECK", 90),
     "synthesis": ("STAGE_TIMEOUT_SYNTHESIS", 120),
+    "grounding_check": ("STAGE_TIMEOUT_GROUNDING_CHECK", 90),
     "save": ("STAGE_TIMEOUT_SAVE", 30),
 }
 
@@ -36,8 +36,11 @@ DEFAULT_STAGE_TIMEOUTS = {
 def get_stage_timeout(stage: str) -> float:
     """Return timeout in seconds for a workflow stage from env or default."""
     env_name, default_val = DEFAULT_STAGE_TIMEOUTS.get(stage, ("STAGE_TIMEOUT_DEFAULT", 90))
+    raw = os.getenv(env_name)
+    if raw is None and stage == "grounding_check":
+        raw = os.getenv("STAGE_TIMEOUT_FACT_CHECK")
     try:
-        return float(os.getenv(env_name, str(default_val)))
+        return float(raw if raw is not None else default_val)
     except ValueError:
         return float(default_val)
 
@@ -51,15 +54,15 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
     Lean, high-level director for academic research workflows.
     
     Coordinates the pipeline:
-      Search Agent (Multi-Source + Citations) 
-         -> Extraction Agent (Batch + CORE OA Paywall Bypass) 
-         -> Fact Checker Agent (Self-contained Claims + Crossref) 
-         -> Synthesis Agent (Seminal Anchor Emphasis + Groq LLM) 
-         -> File Save Agent (MCP Roots + SQLite Persistence)
+      Search Agent (Multi-Source + Citations)
+         -> Extraction Agent (Batch + Open-Access Discovery)
+         -> Synthesis Agent (Seminal Anchor Emphasis + Groq LLM)
+         -> Grounding Check Agent (Post-Synthesis Report Claim Verification)
+         -> File Save Agent (Atomic Persistence + SQLite Registration)
     """
     
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Dict[str, str]):
-        super().__init__(agent_id, message_bus, mcp_servers)
+    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+        super().__init__(agent_id, message_bus, mcp_servers or {})
         
         # Multi-tenant workflow store keyed by task_id
         self.active_workflows: Dict[str, Dict[str, Any]] = {}
@@ -449,8 +452,8 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             await self._handle_search_results(payload, sender_id, task_id)
         elif payload.data_type in ["extracted_content_batch", "extracted_content"]:
             await self._handle_extracted_batch(payload, sender_id, task_id)
-        elif payload.data_type == "fact_check_results":
-            await self._handle_fact_check_results(payload, sender_id, task_id)
+        elif payload.data_type in ["grounding_check_results", "fact_check_results"]:
+            await self._handle_grounding_check_results(payload, sender_id, task_id)
         elif payload.data_type == "synthesis_report":
             await self._handle_synthesis_report(payload, sender_id, task_id)
         elif payload.data_type == "file_save_result":
@@ -546,7 +549,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         logger.info(f"[{self.agent_id}] Delegated batch extraction for {len(batch_task_data['items'])} papers to ExtractionAgent.")
 
     async def _handle_extracted_batch(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
-        """Forward extracted documents directly to Fact Checker Agent."""
+        """Forward extracted documents directly to Synthesis Agent."""
         workflow = self._get_workflow(task_id, "extracted_batch", require_in_progress=True)
         if workflow is None:
             return
@@ -558,55 +561,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             extracted_items = [data]
             
         workflow["extracted_content"] = extracted_items
-        self._set_stage(workflow, "fact_check")
-        
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Extraction complete ({len(extracted_items)} sources). Forwarding to FactChecker...")
-        
-        # Dispatch fact checking
-        fact_check_msg = self.create_message(
-            receiver_id="fact_checker_agent",
-            msg_type=ACPMsgType.TASK_ASSIGN,
-            payload=TaskAssignPayload(
-                task_type="fact_check",
-                task_data={
-                    "sources": extracted_items,
-                    "task_id": workflow["task_id"],
-                    "query": workflow["query"]
-                },
-                priority=1
-            ).model_dump()
-        )
-        await self.send_message(fact_check_msg)
-
-    async def _handle_fact_check_results(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
-        """Evaluate validation confidence and dispatch report synthesis."""
-        workflow = self._get_workflow(task_id, "fact_check_results", require_in_progress=True)
-        if workflow is None:
-            return
-        results_data = payload.data
-        summary = results_data.get("summary", {})
-        overall_confidence = summary.get("overall_confidence")
-        workflow["fact_check_results"] = results_data
-
-        conf_display = f"{overall_confidence:.2f}" if overall_confidence is not None else "unverified (None)"
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Fact check confidence score: {conf_display}")
-
-        # If confidence is unverified or critically low and we haven't retried yet, broaden search
-        if (overall_confidence is None or overall_confidence < 0.65) and workflow.get("search_retries", 0) < 1:
-            workflow["search_retries"] += 1
-            self._set_stage(workflow, "search")
-            logger.warning(f"[{self.agent_id}] Low/unverified confidence ({conf_display}). Triggering search broadening retry.")
-            await self._broadcast_log("WARNING", f"Low/unverified confidence ({conf_display}). Expanding search perspective...")
-            await self._assign_search_task(
-                f"{workflow['query']} empirical validation", 
-                workflow["user_id"], 
-                workflow["task_id"],
-                strategy="broaden_perspectives"
-            )
-            return
-
-        # Proceed directly to conversational synthesis
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Validation passed. Dispatching synthesis task...")
+        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Extraction complete ({len(extracted_items)} sources). Dispatching synthesis...")
         await self._assign_synthesis_task(workflow["task_id"])
 
     async def _assign_synthesis_task(self, task_id: str):
@@ -619,7 +574,6 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             "query": workflow["query"],
             "search_results": workflow["search_results"],
             "extracted_content": workflow["extracted_content"],
-            "fact_check_results": workflow.get("fact_check_results", {}),
             "task_id": task_id
         }
         
@@ -635,29 +589,65 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         await self.send_message(synthesis_message)
 
     async def _handle_synthesis_report(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
-        """Forward completed synthesis report to File Save Agent."""
+        """Forward synthesized report to FactCheckerAgent for post-synthesis Report Grounding Check."""
         workflow = self._get_workflow(task_id, "synthesis_report", require_in_progress=True)
         if workflow is None:
             return
         report_data = payload.data
         workflow["synthesis_report"] = report_data
-        self._set_stage(workflow, "save")
+        self._set_stage(workflow, "grounding_check")
         
         word_count = report_data.get("word_count", 0)
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Synthesis received ({word_count} words). Dispatching file save...")
-        
-        # FileSaveAgent autonomously handles timestamping, directory creation, and DB registration
+        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Synthesis received ({word_count} words). Dispatching grounding check...")
+
+        sources = workflow.get("extracted_content", []) or workflow.get("search_results", [])
+        grounding_msg = self.create_message(
+            receiver_id="fact_checker_agent",
+            msg_type=ACPMsgType.TASK_ASSIGN,
+            payload=TaskAssignPayload(
+                task_type="grounding_check",
+                task_data={
+                    "report_content": report_data.get("report_content", ""),
+                    "sources": sources,
+                    "query": workflow["query"],
+                    "task_id": workflow["task_id"],
+                },
+                priority=1
+            ).model_dump()
+        )
+        await self.send_message(grounding_msg)
+
+    async def _handle_grounding_check_results(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
+        """Attach Report Grounding Check banner/verdicts and forward report to FileSaveAgent."""
+        workflow = self._get_workflow(task_id, "grounding_check_results", require_in_progress=True)
+        if workflow is None:
+            return
+        results_data = payload.data or {}
+        summary = results_data.get("summary", {})
+        overall_confidence = summary.get("overall_confidence")
+        workflow["fact_check_results"] = results_data
+
+        if isinstance(workflow.get("synthesis_report"), dict) and results_data.get("grounded_report"):
+            workflow["synthesis_report"]["report_content"] = results_data["grounded_report"]
+            workflow["synthesis_report"]["word_count"] = len(results_data["grounded_report"].split())
+
+        conf_display = f"{overall_confidence:.2f}" if overall_confidence is not None else "unverified (None)"
+        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Grounding check confidence: {conf_display}. Dispatching file save...")
+
+        self._set_stage(workflow, "save")
+        report_content = (workflow.get("synthesis_report") or {}).get("report_content", "")
         save_msg = self.create_message(
             receiver_id="file_save_agent",
             msg_type=ACPMsgType.TASK_ASSIGN,
             payload=TaskAssignPayload(
                 task_type="save_file",
                 task_data={
-                    "content": report_data.get("report_content", ""),
+                    "content": report_content,
                     "query": workflow["query"],
                     "user_id": workflow["user_id"],
-                    "task_id": task_id,
-                    "sources": workflow.get("extracted_content", []) or workflow.get("search_results", [])
+                    "task_id": workflow["task_id"],
+                    "sources": workflow.get("extracted_content", []) or workflow.get("search_results", []),
+                    "grounding_summary": summary,
                 },
                 priority=1
             ).model_dump()

@@ -96,31 +96,39 @@ def validate_report_quality(
     if not sources_ok:
         errors.append("Report has 0 sources and is not marked as a fallback report.")
 
-    # 5. Confidence banner matches fact-check data
+    # 5. Grounding banner matches grounding/fact-check data
     banner_ok = True
-    conf_match = re.search(r"\*\*Epistemic Confidence:\*\*\s*\*\*([^*]+)\*\*", text, re.IGNORECASE)
-    status_match = re.search(r"\*\*Scientific Status:\*\*.*?\*\*([^*]+)\*\*", text, re.IGNORECASE)
+    conf_match = re.search(
+        r"\*\*(?:Grounding Confidence|Epistemic Confidence):\*\*\s*\*\*([^*]+)\*\*",
+        text,
+        re.IGNORECASE,
+    )
+    status_match = re.search(
+        r"\*\*(?:Grounding Status|Scientific Status):\*\*.*?\*\*([^*]+)\*\*",
+        text,
+        re.IGNORECASE,
+    )
 
     summary = (fact_check_results or {}).get("summary", {}) if isinstance(fact_check_results, dict) else {}
     consensus = (fact_check_results or {}).get("consensus", {}) if isinstance(fact_check_results, dict) else {}
     expected_conf = summary.get("overall_confidence")
-    expected_status = consensus.get("status") or summary.get("consensus_status")
+    expected_status = summary.get("grounding_status") or consensus.get("status") or summary.get("consensus_status")
 
     if not conf_match:
         banner_ok = False
-        errors.append("Missing Epistemic Confidence banner.")
+        errors.append("Missing Grounding Confidence banner.")
     else:
         conf_val_str = conf_match.group(1).strip()
         if not fact_check_results or expected_conf is None:
             if "unverified" not in conf_val_str.lower():
                 banner_ok = False
                 errors.append(
-                    f"Confidence banner '{conf_val_str}' should be 'Unverified' when fact-check confidence is None."
+                    f"Confidence banner '{conf_val_str}' should be 'Unverified' when grounding confidence is None."
                 )
             if status_match and "unverified" not in status_match.group(1).lower():
                 banner_ok = False
                 errors.append(
-                    f"Scientific Status '{status_match.group(1)}' does not match UNVERIFIED fact-check state."
+                    f"Grounding Status '{status_match.group(1)}' does not match UNVERIFIED state."
                 )
         else:
             expected_pct = int(round(expected_conf * 100)) if expected_conf <= 1.0 else int(round(expected_conf))
@@ -133,13 +141,13 @@ def validate_report_quality(
                 if abs(actual_pct - expected_pct) > 1:
                     banner_ok = False
                     errors.append(
-                        f"Confidence banner {actual_pct}% does not match fact-check score {expected_pct}%."
+                        f"Confidence banner {actual_pct}% does not match grounding score {expected_pct}%."
                     )
             if expected_status and status_match:
                 if expected_status.strip().lower() != status_match.group(1).strip().lower():
                     banner_ok = False
                     errors.append(
-                        f"Scientific Status '{status_match.group(1)}' does not match '{expected_status}'."
+                        f"Grounding Status '{status_match.group(1)}' does not match '{expected_status}'."
                     )
 
     return {

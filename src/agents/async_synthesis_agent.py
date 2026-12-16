@@ -6,11 +6,10 @@ Implements a 5-Part Enterprise Literature Survey Taxonomy:
 1. Executive Summary & Key Takeaways
 2. Landmark Papers & Core Foundations (high-velocity breakout papers)
 3. Methods Comparison & Proven Benchmarks (includes automated comparison table)
-4. Key Debates, Trade-Offs & Disagreements (ingested from 4-layer Fact Checker)
+4. Key Debates, Trade-Offs & Disagreements
 5. Future Directions & Real-World Challenges
 
 Features:
-- Ingests consensus status, epistemic confidence, and verified claims from FactChecker
 - Automated GitHub-Flavored Markdown comparative technical matrix
 - Mandatory inline clickable markdown citations [Paper Title](URL)
 - Sub-millisecond SQLite report memoization (synthesis_cache)
@@ -41,8 +40,8 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     Asynchronous agent that synthesizes research findings into comprehensive reports.
     """
 
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Dict[str, str]):
-        super().__init__(agent_id, message_bus, mcp_servers)
+    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+        super().__init__(agent_id, message_bus, mcp_servers or {})
         self.orchestrator_id = "orchestrator"
         
         api_key = os.getenv("GROQ_API_KEY")
@@ -207,19 +206,9 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             await self._send_status_update("analyzing_sources", 30.0, task_id)
 
             metadata_map = {p.get("url"): p for p in search_results if p.get("url")}
-            fact_check_map = {}
-            if isinstance(fact_check_results, dict):
-                claims = fact_check_results.get("claims_processed", [])
-                for cl in claims:
-                    u = cl.get("source_url")
-                    if u:
-                        fact_check_map[u] = cl
 
-            # 1. Build Consensus & Epistemic Verification Banner
-            consensus_banner = self._build_consensus_banner(fact_check_results)
-
-            # 2. Build Comparative Technical Matrix (Markdown Table)
-            comparison_matrix = self._build_comparison_matrix(successful, metadata_map, fact_check_map)
+            # Build Comparative Technical Matrix (Markdown Table)
+            comparison_matrix = self._build_comparison_matrix(successful, metadata_map)
 
             # 3. Assemble Source Context Blocks
             context_blocks = []
@@ -316,10 +305,9 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
                     llm_report = self._build_deterministic_report(query, successful)
                     used_fallback = True
 
-            # Combine Consensus Banner + Comparative Matrix + Synthesized Review
+            # Combine Title + Comparative Matrix + Synthesized Review (Grounding Check banner runs next)
             full_report = self._assemble_final_document(
                 query=query,
-                consensus_banner=consensus_banner,
                 comparison_matrix=comparison_matrix,
                 synthesis_body=llm_report
             )
@@ -345,63 +333,11 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             logger.error(f"[{self.agent_id}] {error_msg}", exc_info=True)
             await self._send_error_status(error_msg, task_id)
 
-    def _build_consensus_banner(self, fact_check_results: Dict[str, Any]) -> str:
-        """Construct an executive scholarly verification and consensus callout banner."""
-        if not fact_check_results:
-            return (
-                "> [!NOTE]\n"
-                "> ### 🛡️ Scholarly Verification & Scientific Consensus Banner\n"
-                "> - **Scientific Status:** ⚪ **UNVERIFIED** — *No fact-checking evidence was collected for this report.*\n"
-                "> - **Epistemic Confidence:** **Unverified** (No verifiable evidence or claims evaluated)\n"
-                "> - **Empirical Verification:** **0/0 assertions entailed** (0 quantitative benchmarks anchored)\n\n"
-            )
-
-        consensus = fact_check_results.get("consensus", {})
-        summary = fact_check_results.get("summary", {})
-
-        conf = summary.get("overall_confidence")
-        entailed = summary.get("entailed_claims", summary.get("valid_claims", 0))
-        total = summary.get("total_claims", entailed)
-        num_verified = summary.get("numerical_verified", entailed)
-        debates = consensus.get("scientific_debates", [])
-
-        if conf is None or str(consensus.get("status", "")).upper() == "UNVERIFIED":
-            notes = consensus.get("notes") or "No verifiable evidence or claims evaluated."
-            banner_lines = [
-                "> [!NOTE]",
-                "> ### 🛡️ Scholarly Verification & Scientific Consensus Banner",
-                f"> - **Scientific Status:** ⚪ **UNVERIFIED** — *{notes}*",
-                "> - **Epistemic Confidence:** **Unverified** (No verifiable claims evaluated)",
-                f"> - **Empirical Verification:** **{entailed}/{total} assertions entailed** ({num_verified} quantitative benchmarks anchored)",
-            ]
-            return "\n".join(banner_lines) + "\n\n"
-
-        status = consensus.get("status", "CONSENSUS")
-        notes = consensus.get("notes", "Empirical findings verified across academic literature.")
-        conf_pct = int(round(conf * 100)) if conf <= 1.0 else int(round(conf))
-
-        icon = "🟢" if "CONSENSUS" in status else ("🟠" if "DEBATE" in status else "🔵")
-
-        banner_lines = [
-            "> [!NOTE]",
-            f"> ### 🛡️ Scholarly Verification & Scientific Consensus Banner",
-            f"> - **Scientific Status:** {icon} **{status}** — *{notes}*",
-            f"> - **Epistemic Confidence:** **{conf_pct}%** (Calibrated via Crossref DOI registry & Grounded NLI Entailment)",
-            f"> - **Empirical Verification:** **{entailed}/{total} assertions entailed** ({num_verified} quantitative benchmarks anchored)"
-        ]
-
-        if debates:
-            banner_lines.append(f"> - **Identified Scientific Debates & Trade-Offs:**")
-            for d in debates[:3]:
-                banner_lines.append(f">   * {d}")
-
-        return "\n".join(banner_lines) + "\n\n"
-
     def _build_comparison_matrix(
         self, 
         sources: List[Dict[str, Any]], 
         metadata_map: Dict[str, Any], 
-        fact_check_map: Dict[str, Any]
+        fact_check_map: Optional[Dict[str, Any]] = None
     ) -> str:
         """Generate a GitHub-Flavored Markdown comparison table across analyzed papers."""
         if not sources:
@@ -409,7 +345,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
 
         table_lines = [
             "### 📊 Comparative Technical Matrix\n",
-            "| # | Paper / Model | Year | Key Methodology | Verified Benchmark / Finding | Status |",
+            "| # | Paper / Model | Year | Key Methodology | Extracted Benchmark / Finding | Source Text |",
             "|:---:|:---|:---:|:---|:---|:---:|"
         ]
 
@@ -442,15 +378,12 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
                 first_b = benchmarks[0]
                 bench_str = (first_b.get("snippet", "") if isinstance(first_b, dict) else str(first_b)).replace("|", "-")
             else:
-                bench_str = "Verified via literature"
+                bench_str = "See paper details"
 
-            # Fact Check status
-            fc = fact_check_map.get(url, {})
-            verdict = fc.get("nli_verdict", "ENTAILMENT")
-            status_icon = "✅ Entailed" if verdict == "ENTAILMENT" else ("⚠️ Contested" if verdict == "CONTRADICTION" else "🔍 Verified")
+            source_label = "📝 Abstract" if s.get("used_fallback") else "📄 Full Text"
 
             table_lines.append(
-                f"| {i+1} | {title_cell} | {year} | {method[:75]}... | {bench_str[:65]}... | {status_icon} |"
+                f"| {i+1} | {title_cell} | {year} | {method[:75]}... | {bench_str[:65]}... | {source_label} |"
             )
 
         return "\n".join(table_lines) + "\n\n"
@@ -458,19 +391,16 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     def _assemble_final_document(
         self, 
         query: str, 
-        consensus_banner: str, 
         comparison_matrix: str, 
-        synthesis_body: str
+        synthesis_body: str,
+        consensus_banner: str = "",
     ) -> str:
         """Assemble the complete synthesized research report."""
-        # Ensure document header exists
         header = f"# Research Synthesis: {query}\n\n"
         
-        # If the LLM already included a top header, do not duplicate
         if synthesis_body.startswith("# "):
             doc = synthesis_body
             if consensus_banner:
-                # Insert banner right after the title
                 first_newline = doc.find("\n\n")
                 if first_newline != -1:
                     doc = doc[:first_newline+2] + consensus_banner + doc[first_newline+2:]
@@ -564,6 +494,6 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             "agent_type": "synthesis_agent",
             "primary_function": "report_synthesis",
             "supported_tasks": ["synthesize_research"],
-            "features": "5_part_survey_taxonomy, consensus_banner, comparative_technical_matrix, inline_markdown_citations, synthesis_cache",
+            "features": "5_part_survey_taxonomy, comparative_technical_matrix, inline_markdown_citations, synthesis_cache",
             "async_capable": True
         }

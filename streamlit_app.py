@@ -31,12 +31,12 @@ API_URL = os.getenv("SYNAPSE_API_URL", "http://localhost:8000")
 REPORTS_DIR = Path("output/reports")
 SESSION_COOKIE_NAME = "sentinelarc_session"
 
-STAGE_ORDER = ["search", "extraction", "fact_check", "synthesis", "save"]
+STAGE_ORDER = ["search", "extraction", "synthesis", "grounding_check", "save"]
 STAGE_LABELS = {
     "search": "Semantic Query Expansion & Multi-Source Search",
     "extraction": "Document Stream Extraction & Paywall Bypass",
-    "fact_check": "Cross-Verification & Fact-Checking with DOIs",
     "synthesis": "Literature Synthesis",
+    "grounding_check": "Report Grounding Check",
     "save": "Atomic Persistence & Report Export",
     "completed": "Completed",
 }
@@ -953,7 +953,7 @@ def main():
                     allowed_models
                 )
             else:
-                st.caption("⚡ Swarm Pipeline: HyDE ➔ Multi-Source ➔ FactChecker ➔ Synthesis")
+                st.caption("⚡ Swarm Pipeline: Search ➔ Extraction ➔ Synthesis ➔ Grounding Check ➔ Save")
 
     # ── Chat & Report History Initialization ───────────────────────────
     if not st.session_state.get("chat_history") and all_reports:
@@ -1086,8 +1086,8 @@ def main():
                   <div class="stepper-steps">
                     <div class="step-pill {step_classes[0]}">1. Search</div>
                     <div class="step-pill {step_classes[1]}">2. Extraction</div>
-                    <div class="step-pill {step_classes[2]}">3. Fact-Check</div>
-                    <div class="step-pill {step_classes[3]}">4. Synthesis</div>
+                    <div class="step-pill {step_classes[2]}">3. Synthesis</div>
+                    <div class="step-pill {step_classes[3]}">4. Grounding</div>
                     <div class="step-pill {step_classes[4]}">5. Save</div>
                   </div>
                 </div>

@@ -40,7 +40,7 @@ async def test_workflow_persists_all_stage_transitions(fake_bus, temp_db):
     assert db.query(db_mod.Workflow).filter_by(task_id="task_l3_happy").first().stage == "extraction"
     db.close()
 
-    # Extraction -> Fact check
+    # Extraction -> Synthesis
     await orch.handle_message(ACPMessage(
         sender_id="extraction_agent",
         receiver_id="orchestrator",
@@ -52,25 +52,10 @@ async def test_workflow_persists_all_stage_transitions(fake_bus, temp_db):
         ).model_dump(),
     ))
     db = db_mod.SessionLocal()
-    assert db.query(db_mod.Workflow).filter_by(task_id="task_l3_happy").first().stage == "fact_check"
-    db.close()
-
-    # Fact check -> Synthesis
-    await orch.handle_message(ACPMessage(
-        sender_id="fact_checker_agent",
-        receiver_id="orchestrator",
-        msg_type=ACPMsgType.DATA_SUBMIT,
-        payload=DataSubmitPayload(
-            data_type="fact_check_results",
-            data={"summary": {"overall_confidence": 0.9}, "claims_processed": []},
-            task_id="task_l3_happy",
-        ).model_dump(),
-    ))
-    db = db_mod.SessionLocal()
     assert db.query(db_mod.Workflow).filter_by(task_id="task_l3_happy").first().stage == "synthesis"
     db.close()
 
-    # Synthesis -> Save
+    # Synthesis -> Grounding Check
     await orch.handle_message(ACPMessage(
         sender_id="synthesis_agent",
         receiver_id="orchestrator",
@@ -78,6 +63,21 @@ async def test_workflow_persists_all_stage_transitions(fake_bus, temp_db):
         payload=DataSubmitPayload(
             data_type="synthesis_report",
             data={"report_content": "# Report", "word_count": 2},
+            task_id="task_l3_happy",
+        ).model_dump(),
+    ))
+    db = db_mod.SessionLocal()
+    assert db.query(db_mod.Workflow).filter_by(task_id="task_l3_happy").first().stage == "grounding_check"
+    db.close()
+
+    # Grounding Check -> Save
+    await orch.handle_message(ACPMessage(
+        sender_id="fact_checker_agent",
+        receiver_id="orchestrator",
+        msg_type=ACPMsgType.DATA_SUBMIT,
+        payload=DataSubmitPayload(
+            data_type="grounding_check_results",
+            data={"summary": {"overall_confidence": 0.9}, "claims_processed": [], "grounded_report": "# Report"},
             task_id="task_l3_happy",
         ).model_dump(),
     ))

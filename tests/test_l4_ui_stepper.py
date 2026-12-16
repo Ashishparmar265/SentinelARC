@@ -20,8 +20,8 @@ def test_stepper_helpers_exist_and_no_time_based_stepper():
     [
         ("search", 0),
         ("extraction", 1),
-        ("fact_check", 2),
-        ("synthesis", 3),
+        ("synthesis", 2),
+        ("grounding_check", 3),
         ("save", 4),
     ],
 )
@@ -49,7 +49,7 @@ def test_get_workflow_progress_returns_stage_status_and_error(temp_db):
         user_id=10,
         query="test q",
         status="failed",
-        stage="fact_check",
+        stage="grounding_check",
         error="Crossref timeout",
     ))
     db.commit()
@@ -58,7 +58,7 @@ def test_get_workflow_progress_returns_stage_status_and_error(temp_db):
     wf = streamlit_app.get_workflow_progress(user_id=10, task_id="t_l4_1")
     assert wf is not None
     assert wf["status"] == "failed"
-    assert wf["stage"] == "fact_check"
+    assert wf["stage"] == "grounding_check"
     assert wf["error"] == "Crossref timeout"
 
     # Multi-tenant guard: another user cannot read user 10's workflow

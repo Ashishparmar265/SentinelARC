@@ -101,9 +101,9 @@ async def test_all_stage_handlers_ignore_non_in_progress_workflows(
             sender_id="extraction_agent",
             task_id=task_id,
         )
-        await orch._handle_fact_check_results(
+        await orch._handle_grounding_check_results(
             DataSubmitPayload(
-                data_type="fact_check_results",
+                data_type="grounding_check_results",
                 task_id=task_id,
                 data={"summary": {"overall_confidence": 0.9}},
             ),

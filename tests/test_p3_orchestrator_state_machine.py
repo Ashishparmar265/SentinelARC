@@ -35,17 +35,15 @@ async def test_orchestrator_happy_path_end_to_end(tmp_path, monkeypatch, mock_gr
     mock_groq.queue_responses([
         "HYDE: Transformers achieve high accuracy on benchmarks.\nQUERY: transformers",
         "[0]",
-        "NLI_VERDICT: ENTAILMENT\nNLI_CONFIDENCE: 0.92\nNUMERICAL_MATCH: True\nGROUNDING_QUOTE: 95.4% accuracy\nREASONING: Grounded.",
-        "NLI_VERDICT: ENTAILMENT\nNLI_CONFIDENCE: 0.90\nNUMERICAL_MATCH: True\nGROUNDING_QUOTE: 92.1% accuracy\nREASONING: Grounded.",
-        "NLI_VERDICT: ENTAILMENT\nNLI_CONFIDENCE: 0.88\nNUMERICAL_MATCH: True\nGROUNDING_QUOTE: benchmark results\nREASONING: Grounded.",
-        "NLI_VERDICT: ENTAILMENT\nNLI_CONFIDENCE: 0.88\nNUMERICAL_MATCH: True\nGROUNDING_QUOTE: clinical abstract\nREASONING: Grounded.",
         (
             "## 1. 📌 Executive Summary & Key Takeaways\nSummary.\n\n"
-            "## 2. 🏆 Landmark Papers & Core Foundations\n[Foundational Study on Empirical Evaluation](https://example.org/paper1.pdf).\n\n"
+            "## 2. 🏆 Landmark Papers & Core Foundations\n"
+            "Foundational empirical evaluation achieves 95.4% accuracy on benchmarks [Foundational Study on Empirical Evaluation](https://example.org/paper1.pdf).\n\n"
             "## 3. 📊 Methods Comparison & Proven Benchmarks\nComparison.\n\n"
             "## 4. ⚖️ Key Debates, Trade-Offs & Disagreements\nDebates.\n\n"
             "## 5. 🚀 Future Directions & Real-World Challenges\nFuture."
         ),
+        "NLI_VERDICT: ENTAILMENT\nNLI_CONFIDENCE: 0.92\nNUMERICAL_MATCH: True\nGROUNDING_QUOTE: 95.4% accuracy\nREASONING: Grounded.",
     ])
 
     swarm = await _wire_swarm(bus)
@@ -71,8 +69,8 @@ async def test_orchestrator_happy_path_end_to_end(tmp_path, monkeypatch, mock_gr
     [
         ("search", "search_agent", "search_failed: upstream unavailable"),
         ("extraction", "extraction_agent", "extraction_failed: corrupt PDF"),
-        ("fact_check", "fact_checker_agent", "fact_check_failed: NLI crash"),
         ("synthesis", "synthesis_agent", "synthesis_failed: LLM quota exceeded"),
+        ("grounding_check", "fact_checker_agent", "grounding_check_failed: NLI crash"),
         ("save", "file_save_agent", "file_save_failed: disk error"),
     ],
 )
@@ -119,8 +117,8 @@ async def test_failure_injected_at_each_stage_produces_failed_status_and_fallbac
     [
         ("search", "STAGE_TIMEOUT_SEARCH", 30),
         ("extraction", "STAGE_TIMEOUT_EXTRACTION", 90),
-        ("fact_check", "STAGE_TIMEOUT_FACT_CHECK", 90),
         ("synthesis", "STAGE_TIMEOUT_SYNTHESIS", 120),
+        ("grounding_check", "STAGE_TIMEOUT_GROUNDING_CHECK", 90),
         ("save", "STAGE_TIMEOUT_SAVE", 30),
     ],
 )

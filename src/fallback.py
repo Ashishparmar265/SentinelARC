@@ -20,8 +20,9 @@ def build_fallback_report(
     lines = [
         f"# Research Synthesis: {query}\n\n",
         f"> ⚠️ **Notice:** {notice} Generated via SentinelARC Deterministic Academic Survey Fallback.\n",
-        "> - **Scientific Status:** ⚪ **UNVERIFIED** — *Fallback report compiled without full synthesis/verification.*\n",
-        "> - **Epistemic Confidence:** **Unverified**\n\n",
+        "> - **Grounding Status:** ⚪ **UNVERIFIED** — *Fallback report compiled without synthesis or grounding check.*\n",
+        "> - **Grounding Confidence:** **Unverified**\n",
+        "> - **Claim Verdicts:** **0 supported** | **0 unsupported** | **0 contradicted**\n\n",
         "## 1. 📌 Executive Summary & Key Takeaways\n",
         f"This fallback report compiles available evidence collected for **{query}** across indexed scholarly databases.\n\n",
         "## 2. 🏆 Landmark Papers & Core Foundations\n",

@@ -179,11 +179,11 @@ class E2EWorkflowTester:
         logger.info("Step 2: Monitoring workflow progress...")
         
         expected_stages = [
-            "search_web",
-            "extract_content", 
-            "fact_check",
-            "synthesize_report",
-            "save_file"
+            "search",
+            "extraction",
+            "synthesis",
+            "grounding_check",
+            "save",
         ]
         
         completed_stages = []

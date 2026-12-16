@@ -1,65 +1,231 @@
 """
-Async Fact Checker Agent
+Async Grounding Check Agent (formerly Fact Checker Agent)
 
-Agent responsible for validating claims, verifying DOI references via Crossref, 
-and evaluating scientific assertions asynchronously.
-Implements a 4-Layer Scientific Verification Funnel:
-1. Grounded Natural Language Inference (NLI): Premise vs Hypothesis classification
-   (ENTAILMENT, CONTRADICTION, NEUTRAL / UNVERIFIABLE).
-2. Quantitative & Benchmark Anchoring: Verifies numerical metrics (percentages, speedups, FLOPs)
-   against extracted benchmark tables to eliminate hallucinated metrics.
-3. Epistemic Weighting: Calibrates confidence using Crossref DOI verification, citation velocity,
-   and seminal anchor multipliers.
-4. Cross-Document Consensus & Contradiction Engine: Detects scientific debates and divergent findings
-   across independent publications.
+Performs a post-synthesis Report Grounding Check:
+1. Splits the synthesized report into individual claim sentences.
+2. Identifies inline markdown citations [Title](URL) vs uncited claims ("unsupported").
+3. Checks each cited claim via Natural Language Inference (ENTAILMENT / NEUTRAL / CONTRADICTION)
+   against ONLY the text of the source it cites, plus quantitative number anchoring.
+4. Produces per-claim verdicts, an honest summary (supported / unsupported / contradicted counts,
+   with confidence=None when nothing could be checked), and inserts the Report Grounding Check
+   banner into the report.
 """
 
-import logging
 import asyncio
+import hashlib
+import logging
 import os
 import re
 import sqlite3
-import hashlib
-from typing import Dict, List, Tuple, Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import requests
 
-from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from .async_base_agent import AsyncBaseAgent
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..protocols.acp_schema import (
-    ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
-    DataSubmitPayload, LogBroadcastPayload, ValidationRequestPayload, ValidationResponsePayload
+    ACPMessage,
+    ACPMsgType,
+    DataSubmitPayload,
+    StatusUpdatePayload,
+    TaskAssignPayload,
+    ValidationRequestPayload,
+    ValidationResponsePayload,
 )
 
 logger = logging.getLogger(__name__)
 
+INLINE_CITATION_RE = re.compile(r"(?<!!)\[([^\]]+)\]\((https?://[^)\s]+)\)")
+MAX_NLI_CHECKS_PER_REPORT = 12
 
-class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
+
+def _normalize_url(url: Any) -> str:
+    if not url or not isinstance(url, str):
+        return ""
+    cleaned = url.strip().rstrip("/")
+    cleaned = re.sub(r"^https?://", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.lower()
+
+
+def _normalize_title_key(title: Any) -> str:
+    if not title or not isinstance(title, str):
+        return ""
+    return " ".join(re.sub(r"[^\w\s]", "", title.lower()).split())
+
+
+def extract_report_claims(report_content: str) -> List[Dict[str, Any]]:
     """
-    Asynchronous agent that validates claims and facts against multiple sources
-    using a 4-Layer Verification Funnel.
-    
-    Demonstrates:
-    - Grounded NLI (Premise-Hypothesis entailment checking)
-    - Quantitative metric and benchmark fidelity checking
-    - Epistemic weighting with Crossref and citation authority
-    - Cross-document scientific debate/consensus detection
-    - Sub-millisecond SQLite claim caching
+    Split a synthesized markdown report into candidate claim sentences,
+    identifying inline [Title](URL) citations on each sentence.
     """
-    
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Dict[str, str]):
-        AsyncBaseAgent.__init__(self, agent_id, message_bus, mcp_servers)
-        MCPClientMixin.__init__(self)
-        
+    if not report_content or not report_content.strip():
+        return []
+
+    claims: List[Dict[str, Any]] = []
+    in_code_block = False
+
+    # Protect markdown links from sentence splitting inside URLs or titles containing punctuation
+    link_placeholders: Dict[str, Tuple[str, str]] = {}
+
+    def _protect_links(line: str) -> str:
+        def _repl(match: re.Match) -> str:
+            token = f"__CITE_LINK_{len(link_placeholders)}__"
+            link_placeholders[token] = (match.group(1).strip(), match.group(2).strip())
+            return token
+
+        return INLINE_CITATION_RE.sub(_repl, line)
+
+    def _restore_links(text: str) -> str:
+        restored = text
+        for token, (title, url) in link_placeholders.items():
+            restored = restored.replace(token, f"[{title}]({url})")
+        return restored
+
+    prose_lines: List[str] = []
+    for raw_line in report_content.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_code_block = not in_code_block
+            continue
+        if in_code_block or not stripped:
+            continue
+        # Skip markdown headings, blockquote banners, table rows, horizontal rules
+        if (
+            stripped.startswith("#")
+            or stripped.startswith(">")
+            or stripped.startswith("|")
+            or re.fullmatch(r"[-*_]{3,}", stripped)
+        ):
+            continue
+        # Strip leading list bullets/numbers
+        cleaned_line = re.sub(r"^(?:[-*•]+|\d+\.)\s+", "", stripped)
+        if cleaned_line:
+            prose_lines.append(_protect_links(cleaned_line))
+
+    for block in prose_lines:
+        # Protect common scholarly abbreviations from naive period splitting
+        protected = block
+        for abbr in ("et al.", "e.g.", "i.e.", "Fig.", "vs.", "Dr.", "Prof."):
+            protected = protected.replace(abbr, abbr.replace(".", "<DOT>"))
+
+        sentences = re.split(r"(?<!\d)(?<=[.!?])\s+", protected)
+        for sent in sentences:
+            sent_restored = _restore_links(sent.replace("<DOT>", ".")).strip()
+            # Ignore short fragments or pure citation lists without claim text
+            plain_words = re.sub(r"__CITE_LINK_\d+__", "", sent)
+            plain_words = re.sub(r"[^A-Za-z0-9\s]", " ", plain_words).split()
+            if len(sent_restored) < 20 or len(plain_words) < 4:
+                continue
+
+            citations = [
+                (m.group(1).strip(), m.group(2).strip())
+                for m in INLINE_CITATION_RE.finditer(sent_restored)
+            ]
+            claims.append(
+                {
+                    "claim": sent_restored,
+                    "citations": citations,
+                    "has_citation": len(citations) > 0,
+                }
+            )
+
+    return claims
+
+
+def build_grounding_banner(grounding_results: Optional[Dict[str, Any]]) -> str:
+    """Build the Report Grounding Check markdown banner from grounding_check_results."""
+    if not grounding_results or not isinstance(grounding_results, dict):
+        return (
+            "> [!NOTE]\n"
+            "> ### 🛡️ Report Grounding Check\n"
+            "> - **Grounding Status:** ⚪ **UNVERIFIED** — *No cited claims were verified against source text.*\n"
+            "> - **Grounding Confidence:** **Unverified** (No checkable citations evaluated)\n"
+            "> - **Claim Verdicts:** **0 supported** | **0 unsupported** | **0 contradicted**\n\n"
+        )
+
+    summary = grounding_results.get("summary", {})
+    claims = grounding_results.get("claims_processed", [])
+
+    conf = summary.get("overall_confidence")
+    supported = summary.get("supported_claims", 0)
+    unsupported = summary.get("unsupported_claims", 0)
+    contradicted = summary.get("contradicted_claims", 0)
+    neutral = summary.get("neutral_claims", 0)
+    checked = summary.get("checked_claims", supported + contradicted + neutral)
+    total = summary.get("total_claims", checked + unsupported)
+    status = str(summary.get("grounding_status") or "UNVERIFIED").upper()
+
+    if conf is None or checked == 0:
+        return (
+            "> [!NOTE]\n"
+            "> ### 🛡️ Report Grounding Check\n"
+            "> - **Grounding Status:** ⚪ **UNVERIFIED** — *No cited claims could be checked against retrieved source text.*\n"
+            "> - **Grounding Confidence:** **Unverified** (0 cited claims verified)\n"
+            f"> - **Claim Verdicts:** **{supported} supported** | **{unsupported} unsupported** | **{contradicted} contradicted** "
+            f"({neutral} neutral; {checked}/{total} claims checked)\n\n"
+        )
+
+    conf_pct = int(round(conf * 100)) if conf <= 1.0 else int(round(conf))
+    if contradicted > 0 or status == "CONTRADICTIONS DETECTED":
+        icon = "🟠"
+    elif status == "GROUNDED":
+        icon = "🟢"
+    else:
+        icon = "🔵"
+
+    lines = [
+        "> [!NOTE]",
+        "> ### 🛡️ Report Grounding Check",
+        f"> - **Grounding Status:** {icon} **{status}** — *Each cited sentence checked via NLI against its cited source text.*",
+        f"> - **Grounding Confidence:** **{conf_pct}%** ({checked} cited claim(s) evaluated via NLI)",
+        f"> - **Claim Verdicts:** **{supported} supported** | **{unsupported} unsupported** | **{contradicted} contradicted** "
+        f"({neutral} neutral; {checked}/{total} claims checked)",
+    ]
+
+    contradicted_items = [c for c in claims if c.get("status") == "contradicted"]
+    if contradicted_items:
+        lines.append("> - **Flagged Contradictions:**")
+        for c in contradicted_items[:3]:
+            claim_preview = (c.get("claim") or "")[:140]
+            src_title = c.get("cited_title") or "cited source"
+            lines.append(f">   * `{src_title}`: {claim_preview}")
+
+    return "\n".join(lines) + "\n\n"
+
+
+def inject_grounding_banner(report_content: str, banner: str) -> str:
+    """Insert or replace the top Report Grounding Check banner in a markdown report."""
+    text = report_content or ""
+    # Strip any existing callout banner immediately following the top H1 heading
+    banner_re = re.compile(
+        r"(?ms)^(# [^\n]+\n\n)(?:> \[!NOTE\]\n(?:>.*\n)+\n*)?"
+    )
+    if text.startswith("# ") and banner_re.match(text):
+        return banner_re.sub(lambda m: m.group(1) + banner, text, count=1)
+    if text.startswith("# "):
+        first_nl = text.find("\n")
+        return text[: first_nl + 1] + "\n" + banner + text[first_nl + 1 :].lstrip("\n")
+    return banner + text
+
+
+class AsyncFactCheckerAgent(AsyncBaseAgent):
+    """
+    Asynchronous agent that performs post-synthesis Report Grounding Checks
+    against cited source texts and Crossref DOI metadata.
+    """
+
+    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+        super().__init__(agent_id, message_bus, mcp_servers or {})
         self.orchestrator_id = "orchestrator"
         self._init_fact_cache()
-        logger.info(f"[{self.agent_id}] Async Fact Checker Agent initialized (4-Layer NLI Funnel + Crossref + Groq)")
+        logger.info(f"[{self.agent_id}] Async Grounding Check Agent initialized (Post-Synthesis NLI + Crossref + Groq)")
 
     def _init_fact_cache(self):
         """Initialize SQLite fact-check cache table."""
         try:
             db_path = get_sqlite_path()
             with sqlite3.connect(db_path, timeout=10.0) as conn:
-                conn.execute("""
+                conn.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS fact_check_cache (
                         claim_hash TEXT PRIMARY KEY,
                         claim TEXT,
@@ -72,7 +238,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                         reasoning TEXT,
                         cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
-                """)
+                    """
+                )
                 conn.commit()
         except Exception as e:
             logger.warning(f"[{self.agent_id}] Could not initialize fact_check_cache table: {e}")
@@ -84,7 +251,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at FROM fact_check_cache WHERE claim_hash = ?",
-                    (claim_hash,)
+                    (claim_hash,),
                 )
                 row = cursor.fetchone()
                 if row:
@@ -96,7 +263,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                             "numerical_match": bool(row[2]),
                             "grounding_quote": row[3],
                             "epistemic_score": row[4],
-                            "reasoning": (row[5] or "") + " (from local fact cache)"
+                            "reasoning": (row[5] or "") + " (from local grounding cache)",
                         }
                     conn.execute("DELETE FROM fact_check_cache WHERE claim_hash = ?", (claim_hash,))
                     conn.commit()
@@ -111,7 +278,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
         try:
             with sqlite3.connect(get_sqlite_path(), timeout=5.0) as conn:
                 conn.execute(
-                    """INSERT OR REPLACE INTO fact_check_cache 
+                    """INSERT OR REPLACE INTO fact_check_cache
                        (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
@@ -125,12 +292,12 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                         res.get("epistemic_score", 0.8),
                         res.get("reasoning", ""),
                         utc_timestamp_str(),
-                    )
+                    ),
                 )
                 conn.commit()
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Cache save error: {e}")
-    
+
     async def handle_message(self, message: ACPMessage):
         """Handle incoming ACP messages."""
         try:
@@ -142,13 +309,13 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                 logger.warning(f"[{self.agent_id}] Unhandled message type: {message.msg_type.value}")
         except Exception as e:
             logger.error(f"[{self.agent_id}] Error handling message: {e}", exc_info=True)
-    
+
     async def _handle_task_assignment(self, message: ACPMessage):
-        """Handle fact-checking task assignments."""
+        """Handle report grounding check task assignments."""
         try:
             payload = TaskAssignPayload(**message.payload)
-            if payload.task_type == "fact_check":
-                await self._perform_fact_check(payload.task_data)
+            if payload.task_type in ("grounding_check", "fact_check"):
+                await self._perform_grounding_check(payload.task_data)
             else:
                 logger.warning(f"[{self.agent_id}] Unknown task type: {payload.task_type}")
         except Exception as e:
@@ -159,21 +326,34 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                 pass
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
             await self._send_error_status(str(e), task_id)
-    
+
     async def _handle_validation_request(self, message: ACPMessage):
         """Handle direct validation requests from other agents."""
         try:
             payload = ValidationRequestPayload(**message.payload)
             sender_id = message.sender_id
-            
+
             logger.info(f"[{self.agent_id}] Validation request from {sender_id}: '{payload.claim}'")
-            premise = payload.evidence or "Academic indexed literature context."
+            premise = payload.evidence or ""
+            if not premise.strip():
+                response_message = self.create_message(
+                    receiver_id=sender_id,
+                    msg_type=ACPMsgType.VALIDATION_RESPONSE,
+                    payload=ValidationResponsePayload(
+                        is_valid=False,
+                        confidence=0.0,
+                        evidence="No source evidence provided for validation.",
+                        source=self.agent_id,
+                    ).model_dump(),
+                )
+                await self.send_message(response_message)
+                return
+
             nli_result = await self._validate_nli_async(premise, payload.claim)
-            
             is_valid = nli_result.get("nli_verdict") == "ENTAILMENT"
-            confidence = nli_result.get("epistemic_score", nli_result.get("nli_confidence", 0.85))
-            evidence = nli_result.get("grounding_quote") or nli_result.get("reasoning", "Validated via peer literature.")
-            
+            confidence = float(nli_result.get("nli_confidence", 0.0))
+            evidence = nli_result.get("grounding_quote") or nli_result.get("reasoning", "")
+
             response_message = self.create_message(
                 receiver_id=sender_id,
                 msg_type=ACPMsgType.VALIDATION_RESPONSE,
@@ -181,303 +361,265 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                     is_valid=is_valid,
                     confidence=confidence,
                     evidence=evidence,
-                    source=self.agent_id
-                ).model_dump()
+                    source=self.agent_id,
+                ).model_dump(),
             )
             await self.send_message(response_message)
         except Exception as e:
             logger.error(f"[{self.agent_id}] Error handling validation request: {e}")
 
-    async def _perform_fact_check(self, task_data: Dict[str, Any]):
+    @staticmethod
+    def _build_source_lookup(sources: List[Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        """Build URL and title lookup maps from extracted/search sources."""
+        by_url: Dict[str, Dict[str, Any]] = {}
+        by_title: Dict[str, Dict[str, Any]] = {}
+
+        for src in sources or []:
+            if not isinstance(src, dict):
+                continue
+            for key in ("url", "pdf_url"):
+                norm = _normalize_url(src.get(key))
+                if norm:
+                    by_url.setdefault(norm, src)
+            oa = src.get("openAccessPdf")
+            if isinstance(oa, dict):
+                norm_oa = _normalize_url(oa.get("url"))
+                if norm_oa:
+                    by_url.setdefault(norm_oa, src)
+            doi = src.get("doi")
+            if isinstance(doi, str) and doi.strip():
+                clean_doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi.strip(), flags=re.IGNORECASE)
+                by_url.setdefault(_normalize_url(f"https://doi.org/{clean_doi}"), src)
+
+            t_key = _normalize_title_key(src.get("title"))
+            if t_key:
+                by_title.setdefault(t_key, src)
+
+        return by_url, by_title
+
+    @staticmethod
+    def _get_source_premise_text(source: Dict[str, Any]) -> str:
+        """Select the most informative source text available for grounding NLI."""
+        sections = source.get("sections") or {}
+        parts: List[str] = []
+        if sections.get("results"):
+            parts.append(sections["results"][:1000])
+        if sections.get("abstract"):
+            parts.append(sections["abstract"][:800])
+        if not parts:
+            text = source.get("content") or source.get("abstract") or ""
+            if text:
+                parts.append(text[:1800])
+        combined = "\n".join(parts).strip()
+        return combined[:1800]
+
+    async def _perform_grounding_check(self, task_data: Dict[str, Any]):
         """
-        Execute the 4-Layer Scientific Verification Funnel on retrieved sources.
+        Check synthesized report claims against the sources they cite.
+        Uncited claims are marked 'unsupported'; cited claims are checked via NLI against their cited source.
         """
         task_id = task_data.get("task_id", "unknown")
-        sources = task_data.get("sources", []) or task_data.get("items", [])
-        raw_claims = task_data.get("claims", [])
-        source_content = task_data.get("source_content", "")
-        
-        logger.info(f"[{self.agent_id}] 🔍 Initiating 4-Layer Fact Verification (Task: {task_id})...")
-        await self._send_status_update("fact_checking_started", 10.0, task_id)
+        report_content = task_data.get("report_content", "") or ""
+        sources = task_data.get("sources", []) or task_data.get("items", []) or []
 
-        # ---------------------------------------------------------
-        # Layer 3 Preparation: Crossref Official DOI Verification
-        # ---------------------------------------------------------
-        doi_verification_map = {}
-        if sources:
-            for s in sources[:8]:
-                doi = s.get("doi")
-                if doi and re.match(r"^10\.\d{4,9}/", doi.strip()):
-                    clean_doi = doi.strip()
-                    verified = await self._verify_doi_crossref_async(clean_doi)
-                    doi_verification_map[clean_doi] = verified
-                    if verified:
-                        logger.info(f"[{self.agent_id}] Crossref registered DOI confirmed: {clean_doi}")
+        logger.info(f"[{self.agent_id}] 🔍 Initiating Report Grounding Check (Task: {task_id})...")
+        await self._send_status_update("grounding_check_started", 10.0, task_id)
 
-        # ---------------------------------------------------------
-        # Layer 1 & 2 Preparation: Extract Premise-Hypothesis Pairs
-        # ---------------------------------------------------------
-        pairs = self._extract_premise_hypothesis_pairs(sources, raw_claims, source_content)
-        if not pairs:
-            logger.warning(f"[{self.agent_id}] No verifiable sources or claims found (Task: {task_id}); marking unverified.")
-            await self._send_status_update("fact_checking_complete", 100.0, task_id)
-            fact_check_data = {
-                "claims_processed": [],
-                "doi_verifications": [
-                    {"doi": d, "status": "verified_crossref"} for d, ok in doi_verification_map.items() if ok
-                ],
-                "consensus": {
-                    "status": "UNVERIFIED",
-                    "notes": "No verifiable evidence or claims were available for fact-checking.",
-                    "scientific_debates": [],
-                },
-                "summary": {
-                    "total_claims": 0,
-                    "entailed_claims": 0,
-                    "contradictions": 0,
-                    "neutral_claims": 0,
-                    "numerical_verified": 0,
-                    "overall_confidence": None,
-                    "verification_status": "unverified",
-                    "consensus_status": "UNVERIFIED",
-                },
-                "sources_analyzed_count": len(sources),
-                "task_id": task_id,
-            }
-            data_message = self.create_message(
-                receiver_id=self.orchestrator_id,
-                msg_type=ACPMsgType.DATA_SUBMIT,
-                payload=DataSubmitPayload(
-                    data_type="fact_check_results",
-                    data=fact_check_data,
-                    source="fact_checker",
-                    task_id=task_id,
-                ).model_dump(),
-            )
-            await self.send_message(data_message)
-            return
+        # Verify DOIs via Crossref for metadata completeness
+        doi_verification_map: Dict[str, bool] = {}
+        for s in sources[:8]:
+            doi = s.get("doi") if isinstance(s, dict) else None
+            if doi and re.match(r"^10\.\d{4,9}/", doi.strip()):
+                clean_doi = doi.strip()
+                doi_verification_map[clean_doi] = await self._verify_doi_crossref_async(clean_doi)
 
-        logger.info(f"[{self.agent_id}] Evaluating {len(pairs)} grounded premise-hypothesis assertions...")
-        await self._send_status_update("evaluating_claims_nli", 35.0, task_id)
+        claims = extract_report_claims(report_content)
+        by_url, by_title = self._build_source_lookup(sources)
 
-        # ---------------------------------------------------------
-        # Concurrently Execute Layer 1 (NLI) & Layer 2 (Quantitative Anchoring)
-        # ---------------------------------------------------------
-        semaphore = asyncio.Semaphore(4)
+        cited_tasks_meta: List[Tuple[int, Dict[str, Any], str, str, Dict[str, Any], str]] = []
+        claim_verdicts: List[Optional[Dict[str, Any]]] = [None] * len(claims)
 
-        async def evaluate_pair(pair: Dict[str, Any], index: int):
-            async with semaphore:
-                premise = pair["premise"]
-                hypothesis = pair["hypothesis"]
-                benchmarks = pair.get("benchmarks", [])
-                
-                # Layer 1 & 2: Grounded NLI & Benchmark verification
-                nli_eval = await self._validate_nli_async(premise, hypothesis, benchmarks)
-                
-                # Layer 3: Epistemic Weighting
-                is_doi_verified = doi_verification_map.get(pair.get("doi", ""), False)
-                epistemic_score, score_breakdown = self._calculate_epistemic_weight(
-                    nli_eval=nli_eval,
-                    metadata=pair,
-                    doi_verified=is_doi_verified
-                )
-                nli_eval["epistemic_score"] = epistemic_score
-                nli_eval["epistemic_breakdown"] = score_breakdown
-                
-                return {
-                    "claim_index": index + 1,
-                    "hypothesis": hypothesis,
-                    "premise_snippet": premise[:250] + "..." if len(premise) > 250 else premise,
-                    "source_title": pair.get("source_title", "Unknown"),
-                    "source_url": pair.get("source_url", ""),
-                    "doi": pair.get("doi", ""),
-                    "is_valid": nli_eval.get("nli_verdict") == "ENTAILMENT",
-                    "nli_verdict": nli_eval.get("nli_verdict", "NEUTRAL"),
-                    "nli_confidence": nli_eval.get("nli_confidence", 0.8),
-                    "numerical_match": nli_eval.get("numerical_match", True),
-                    "grounding_quote": nli_eval.get("grounding_quote", ""),
-                    "epistemic_confidence": epistemic_score,
-                    "evidence": nli_eval.get("grounding_quote") or nli_eval.get("reasoning", ""),
-                    "reasoning": nli_eval.get("reasoning", "")
+        nli_scheduled = 0
+        for idx, item in enumerate(claims):
+            claim_text = item["claim"]
+            citations = item["citations"]
+
+            if not citations:
+                claim_verdicts[idx] = {
+                    "claim_index": idx + 1,
+                    "claim": claim_text,
+                    "cited_title": None,
+                    "cited_url": None,
+                    "verdict": "UNSUPPORTED",
+                    "status": "unsupported",
+                    "nli_confidence": None,
+                    "numerical_match": True,
+                    "grounding_quote": "",
+                    "reasoning": "Claim carries no inline citation [Title](URL).",
                 }
+                continue
 
-        tasks = [evaluate_pair(p, idx) for idx, p in enumerate(pairs)]
-        validation_results = await asyncio.gather(*tasks)
+            # Resolve the first citation whose source exists with usable text
+            matched_src = None
+            matched_title, matched_url = citations[0]
+            for c_title, c_url in citations:
+                cand = by_url.get(_normalize_url(c_url)) or by_title.get(_normalize_title_key(c_title))
+                if cand is not None:
+                    matched_src = cand
+                    matched_title, matched_url = c_title, c_url
+                    break
 
-        # ---------------------------------------------------------
-        # Layer 4: Cross-Document Scientific Consensus Engine
-        # ---------------------------------------------------------
-        await self._send_status_update("cross_document_consensus", 80.0, task_id)
-        consensus_status, consensus_notes, debate_points = self._evaluate_cross_document_consensus(validation_results)
+            premise_text = self._get_source_premise_text(matched_src) if matched_src else ""
+            if not matched_src or len(premise_text.strip()) < 20:
+                claim_verdicts[idx] = {
+                    "claim_index": idx + 1,
+                    "claim": claim_text,
+                    "cited_title": matched_title,
+                    "cited_url": matched_url,
+                    "verdict": "UNSUPPORTED",
+                    "status": "unsupported",
+                    "nli_confidence": None,
+                    "numerical_match": True,
+                    "grounding_quote": "",
+                    "reasoning": "Cited source text was unavailable for grounding check.",
+                }
+                continue
 
-        # Aggregate overall statistics
-        entailed_count = sum(1 for r in validation_results if r["nli_verdict"] == "ENTAILMENT")
-        contradiction_count = sum(1 for r in validation_results if r["nli_verdict"] == "CONTRADICTION")
-        numerical_verified_count = sum(1 for r in validation_results if r["numerical_match"])
-        
-        avg_confidence = (
-            sum(r["epistemic_confidence"] for r in validation_results) / len(validation_results)
-            if validation_results else None
-        )
-        
-        # Penalize overall confidence if scientific consensus is contested
-        if avg_confidence is not None and consensus_status == "CONTESTED / SCIENTIFIC DEBATE":
-            avg_confidence = max(0.0, avg_confidence - 0.08)
+            if nli_scheduled >= MAX_NLI_CHECKS_PER_REPORT:
+                # Beyond NLI check budget; do not pretend it was checked
+                claim_verdicts[idx] = {
+                    "claim_index": idx + 1,
+                    "claim": claim_text,
+                    "cited_title": matched_title,
+                    "cited_url": matched_url,
+                    "verdict": "UNSUPPORTED",
+                    "status": "unsupported",
+                    "nli_confidence": None,
+                    "numerical_match": True,
+                    "grounding_quote": "",
+                    "reasoning": "Skipped due to per-report NLI check limit.",
+                }
+                continue
 
-        overall_confidence = round(avg_confidence, 2) if avg_confidence is not None else None
+            nli_scheduled += 1
+            cited_tasks_meta.append((idx, item, matched_title, matched_url, matched_src, premise_text))
 
-        logger.info(
-            f"[{self.agent_id}] ✅ Fact-checking completed: {entailed_count}/{len(validation_results)} entailed, "
-            f"{contradiction_count} contradictions, {numerical_verified_count} numerically anchored. "
-            f"Consensus: '{consensus_status}' (Confidence: {overall_confidence})"
-        )
-        await self._send_status_update("fact_checking_complete", 100.0, task_id)
+        if cited_tasks_meta:
+            await self._send_status_update("checking_cited_claims", 40.0, task_id)
+            semaphore = asyncio.Semaphore(4)
 
-        # ---------------------------------------------------------
-        # Package and Submit Verified Results
-        # ---------------------------------------------------------
-        fact_check_data = {
-            "claims_processed": validation_results,
+            async def _check_one(meta_tuple):
+                idx, item, c_title, c_url, src_obj, premise = meta_tuple
+                claim_text = item["claim"]
+                async with semaphore:
+                    nli_eval = await self._validate_nli_async(
+                        premise,
+                        claim_text,
+                        benchmarks=src_obj.get("numerical_benchmarks") or [],
+                    )
+                    verdict = nli_eval.get("nli_verdict", "NEUTRAL")
+                    raw_conf = float(nli_eval.get("nli_confidence", 0.5))
+                    if verdict == "ENTAILMENT":
+                        status = "supported"
+                        score = raw_conf
+                    elif verdict == "CONTRADICTION":
+                        status = "contradicted"
+                        score = min(0.25, raw_conf)
+                    else:
+                        status = "neutral"
+                        score = min(0.50, raw_conf)
+
+                    if not nli_eval.get("numerical_match", True):
+                        score = max(0.0, score - 0.15)
+
+                    return idx, {
+                        "claim_index": idx + 1,
+                        "claim": claim_text,
+                        "cited_title": c_title,
+                        "cited_url": c_url,
+                        "doi": src_obj.get("doi", ""),
+                        "verdict": verdict,
+                        "status": status,
+                        "is_valid": verdict == "ENTAILMENT",
+                        "nli_confidence": round(score, 2),
+                        "numerical_match": nli_eval.get("numerical_match", True),
+                        "grounding_quote": nli_eval.get("grounding_quote", ""),
+                        "reasoning": nli_eval.get("reasoning", ""),
+                    }
+
+            checked_results = await asyncio.gather(*[_check_one(m) for m in cited_tasks_meta])
+            for idx, entry in checked_results:
+                claim_verdicts[idx] = entry
+
+        final_verdicts = [v for v in claim_verdicts if v is not None]
+        supported_count = sum(1 for v in final_verdicts if v["status"] == "supported")
+        unsupported_count = sum(1 for v in final_verdicts if v["status"] == "unsupported")
+        contradicted_count = sum(1 for v in final_verdicts if v["status"] == "contradicted")
+        neutral_count = sum(1 for v in final_verdicts if v["status"] == "neutral")
+        checked_items = [v for v in final_verdicts if v["status"] in ("supported", "contradicted", "neutral")]
+        checked_count = len(checked_items)
+        numerical_verified_count = sum(1 for v in checked_items if v.get("numerical_match"))
+
+        if checked_count == 0:
+            overall_confidence: Optional[float] = None
+            grounding_status = "UNVERIFIED"
+        else:
+            avg_score = sum(float(v["nli_confidence"]) for v in checked_items) / checked_count
+            if contradicted_count > 0:
+                avg_score = max(0.0, avg_score - 0.08)
+            overall_confidence = round(avg_score, 2)
+            if contradicted_count > 0:
+                grounding_status = "CONTRADICTIONS DETECTED"
+            elif supported_count > 0 and unsupported_count == 0 and neutral_count == 0:
+                grounding_status = "GROUNDED"
+            else:
+                grounding_status = "PARTIALLY GROUNDED"
+
+        summary = {
+            "total_claims": len(final_verdicts),
+            "checked_claims": checked_count,
+            "supported_claims": supported_count,
+            "unsupported_claims": unsupported_count,
+            "contradicted_claims": contradicted_count,
+            "neutral_claims": neutral_count,
+            "numerical_verified": numerical_verified_count,
+            "overall_confidence": overall_confidence,
+            "verification_status": "unverified" if overall_confidence is None else "checked",
+            "grounding_status": grounding_status,
+        }
+
+        grounding_data: Dict[str, Any] = {
+            "claims_processed": final_verdicts,
             "doi_verifications": [
                 {"doi": d, "status": "verified_crossref"} for d, ok in doi_verification_map.items() if ok
             ],
-            "consensus": {
-                "status": consensus_status,
-                "notes": consensus_notes,
-                "scientific_debates": debate_points
-            },
-            "summary": {
-                "total_claims": len(validation_results),
-                "entailed_claims": entailed_count,
-                "contradictions": contradiction_count,
-                "neutral_claims": len(validation_results) - (entailed_count + contradiction_count),
-                "numerical_verified": numerical_verified_count,
-                "overall_confidence": overall_confidence,
-                "verification_status": "unverified" if overall_confidence is None else "verified",
-                "consensus_status": consensus_status if overall_confidence is not None else "UNVERIFIED"
-            },
+            "summary": summary,
             "sources_analyzed_count": len(sources),
-            "task_id": task_id
+            "task_id": task_id,
         }
+
+        banner = build_grounding_banner(grounding_data)
+        grounded_report = inject_grounding_banner(report_content, banner)
+        grounding_data["grounded_report"] = grounded_report
+
+        logger.info(
+            f"[{self.agent_id}] ✅ Grounding check finished (Task: {task_id}): "
+            f"{supported_count} supported, {unsupported_count} unsupported, {contradicted_count} contradicted, "
+            f"{neutral_count} neutral (confidence={overall_confidence})"
+        )
+        await self._send_status_update("grounding_check_complete", 100.0, task_id)
 
         data_message = self.create_message(
             receiver_id=self.orchestrator_id,
             msg_type=ACPMsgType.DATA_SUBMIT,
             payload=DataSubmitPayload(
-                data_type="fact_check_results",
-                data=fact_check_data,
-                source="fact_checker",
-                task_id=task_id
-            ).model_dump()
+                data_type="grounding_check_results",
+                data=grounding_data,
+                source="grounding_checker",
+                task_id=task_id,
+            ).model_dump(),
         )
         await self.send_message(data_message)
-
-    def _extract_premise_hypothesis_pairs(
-        self, 
-        sources: List[Dict[str, Any]], 
-        raw_claims: List[str] = None, 
-        source_content: str = ""
-    ) -> List[Dict[str, Any]]:
-        """
-        Extract grounded (Premise, Hypothesis) pairs directly from academic sources.
-        Prioritizes IMRAD Results and Abstract sections, paired with quantitative benchmarks.
-        """
-        pairs = []
-        
-        # If user explicitly provided raw claims, pair them with source context
-        if raw_claims:
-            for c in raw_claims[:6]:
-                pairs.append({
-                    "premise": source_content[:1800] if source_content else "Domain literature context.",
-                    "hypothesis": c.strip(),
-                    "source_title": "Supplied Claim",
-                    "source_url": "",
-                    "doi": "",
-                    "is_anchor": False,
-                    "citation_velocity": 0,
-                    "benchmarks": []
-                })
-            return pairs
-
-        for s in sources[:6]:
-            title = s.get("title", "")
-            abstract = s.get("abstract", "")
-            content = s.get("content", "")
-            doi = s.get("doi", "")
-            url = s.get("url", "")
-            sections = s.get("sections") or {}
-            benchmarks = s.get("numerical_benchmarks") or []
-            velocity = s.get("citation_velocity", 0)
-            is_anchor = s.get("is_anchor", False)
-
-            # 1. Best Premise Selection: Results > Abstract > Content excerpt
-            premise = ""
-            if sections.get("results") and len(sections["results"]) > 80:
-                premise = sections["results"][:1600]
-            elif sections.get("abstract") and len(sections["abstract"]) > 80:
-                premise = sections["abstract"][:1600]
-            elif abstract and len(abstract) > 80:
-                premise = abstract[:1600]
-            elif content:
-                premise = content[:1600]
-            else:
-                premise = f"Title: {title}. Standard scientific methodology."
-
-            # 2. Extract Hypothesis 1: Quantitative benchmark claim if present
-            if benchmarks:
-                b = benchmarks[0]
-                metric_snippet = b.get("snippet", "") if isinstance(b, dict) else str(b)
-                if metric_snippet:
-                    pairs.append({
-                        "premise": premise,
-                        "hypothesis": f"In '{title}', empirical testing reports: {metric_snippet}",
-                        "source_title": title,
-                        "source_url": url,
-                        "doi": doi,
-                        "is_anchor": is_anchor,
-                        "citation_velocity": velocity,
-                        "benchmarks": benchmarks,
-                        "claim_type": "benchmark"
-                    })
-
-            # 3. Extract Hypothesis 2: Empirical assertion with scientific verbs
-            sentences = [sent.strip() for sent in re.split(r'(?<=[.!?])\s+', premise) if len(sent.strip()) > 35]
-            candidate_sentence = None
-            indicators = ["demonstrate", "propose", "show", "achieve", "outperform", "reduce", "increase", "introduce", "model", "find", "prove"]
-            for sent in sentences:
-                if any(ind in sent.lower() for ind in indicators):
-                    candidate_sentence = sent
-                    break
-            
-            if candidate_sentence:
-                pairs.append({
-                    "premise": premise,
-                    "hypothesis": candidate_sentence[:260],
-                    "source_title": title,
-                    "source_url": url,
-                    "doi": doi,
-                    "is_anchor": is_anchor,
-                    "citation_velocity": velocity,
-                    "benchmarks": benchmarks,
-                    "claim_type": "empirical_assertion"
-                })
-            elif not benchmarks and title:
-                pairs.append({
-                    "premise": premise,
-                    "hypothesis": f"The publication '{title}' demonstrates verifiable methodology for its stated scientific problem.",
-                    "source_title": title,
-                    "source_url": url,
-                    "doi": doi,
-                    "is_anchor": is_anchor,
-                    "citation_velocity": velocity,
-                    "benchmarks": [],
-                    "claim_type": "title_assertion"
-                })
-
-            if len(pairs) >= 6:
-                break
-
-        return pairs[:6]
 
     async def _verify_doi_crossref_async(self, doi: str) -> bool:
         """Verify publication existence and metadata via Crossref API."""
@@ -490,16 +632,16 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
             return False
 
     async def _validate_nli_async(
-        self, 
-        premise: str, 
-        hypothesis: str, 
-        benchmarks: List[Dict[str, Any]] = None
+        self,
+        premise: str,
+        hypothesis: str,
+        benchmarks: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
-        Layer 1 & Layer 2: Grounded Natural Language Inference (NLI) & Quantitative Anchoring.
-        Classifies Premise-Hypothesis relationship into ENTAILMENT, CONTRADICTION, or NEUTRAL.
+        Grounded Natural Language Inference (NLI) & quantitative number check.
+        Classifies Claim (Hypothesis) against Cited Source Text (Premise) into
+        ENTAILMENT, CONTRADICTION, or NEUTRAL.
         """
-        # Cache check (SHA-256 of premise snippet + hypothesis)
         cache_key = hashlib.sha256((premise[:350] + "::" + hypothesis).encode("utf-8")).hexdigest()
         cached = self._check_fact_cache(cache_key)
         if cached:
@@ -508,22 +650,23 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
         groq_api_key = os.getenv("GROQ_API_KEY")
         if groq_api_key:
             from groq import AsyncGroq
+
             client = AsyncGroq(api_key=groq_api_key)
             models_to_try = [
                 os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"),
-                "openai/gpt-oss-20b"
+                "openai/gpt-oss-20b",
             ]
 
             prompt = (
                 "You are a strict scientific validator executing Grounded Natural Language Inference (NLI).\n"
-                "Compare the Hypothesis against the provided Premise.\n\n"
-                f"PREMISE:\n{premise[:1500]}\n\n"
-                f"HYPOTHESIS:\n{hypothesis}\n\n"
-                "Evaluate strictly based on the provided Premise. Respond in this exact format:\n"
+                "Compare the Report Claim against the Cited Source Text.\n\n"
+                f"CITED SOURCE TEXT:\n{premise[:1500]}\n\n"
+                f"REPORT CLAIM:\n{hypothesis}\n\n"
+                "Evaluate strictly based on the Cited Source Text. Respond in this exact format:\n"
                 "NLI_VERDICT: [ENTAILMENT | CONTRADICTION | NEUTRAL]\n"
                 "NLI_CONFIDENCE: [0.0 to 1.0]\n"
                 "NUMERICAL_MATCH: [True | False | N/A]\n"
-                "GROUNDING_QUOTE: [Exact verbatim sentence from Premise proving this, or None]\n"
+                "GROUNDING_QUOTE: [Exact verbatim sentence from Cited Source Text proving this, or None]\n"
                 "REASONING: [1-sentence explanation]"
             )
 
@@ -532,37 +675,33 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                     response = await client.chat.completions.create(
                         model=model_name,
                         messages=[
-                            {"role": "system", "content": "You are a precise, objective scientific NLI fact-checker."},
-                            {"role": "user", "content": prompt}
+                            {"role": "system", "content": "You are a precise, objective scientific NLI grounding checker."},
+                            {"role": "user", "content": prompt},
                         ],
                         temperature=0.05,
-                        max_tokens=180
+                        max_tokens=180,
                     )
                     res_text = response.choices[0].message.content
-                    
-                    # Parse NLI Verdict
+
                     verdict = "NEUTRAL"
                     if "NLI_VERDICT: ENTAILMENT" in res_text.upper() or "VERDICT: ENTAILMENT" in res_text.upper():
                         verdict = "ENTAILMENT"
                     elif "NLI_VERDICT: CONTRADICTION" in res_text.upper() or "VERDICT: CONTRADICTION" in res_text.upper():
                         verdict = "CONTRADICTION"
 
-                    # Parse Confidence
-                    confidence = 0.88
+                    confidence = 0.85
                     conf_match = re.search(r"(?:NLI_CONFIDENCE|CONFIDENCE):\s*([\d\.]+)", res_text, re.IGNORECASE)
                     if conf_match:
                         try:
-                            confidence = float(conf_match.group(1))
+                            confidence = max(0.0, min(1.0, float(conf_match.group(1))))
                         except ValueError:
-                            confidence = 0.88
+                            confidence = 0.85
 
-                    # Parse Numerical Match
                     numerical_match = True
                     num_match = re.search(r"NUMERICAL_MATCH:\s*(True|False|N/A)", res_text, re.IGNORECASE)
                     if num_match and num_match.group(1).upper() == "FALSE":
                         numerical_match = False
 
-                    # Parse Grounding Quote
                     quote = ""
                     quote_match = re.search(r"GROUNDING_QUOTE:\s*(.*)", res_text, re.IGNORECASE)
                     if quote_match:
@@ -570,21 +709,21 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                         if quote.lower() in ["none", "n/a", "none."]:
                             quote = ""
 
-                    # Parse Reasoning
-                    reasoning = "Validated via grounded NLI entailment."
+                    reasoning = "Validated via grounded NLI against cited source."
                     reason_match = re.search(r"REASONING:\s*(.*)", res_text, re.IGNORECASE)
                     if reason_match:
                         reasoning = reason_match.group(1).strip()
 
-                    # Quantitative Anchoring Hard-Check
-                    numerical_match = self._verify_numerical_anchoring(hypothesis, premise, benchmarks, numerical_match)
+                    numerical_match = self._verify_numerical_anchoring(
+                        hypothesis, premise, benchmarks, numerical_match
+                    )
 
                     res = {
                         "nli_verdict": verdict,
                         "nli_confidence": confidence,
                         "numerical_match": numerical_match,
                         "grounding_quote": quote,
-                        "reasoning": reasoning
+                        "reasoning": reasoning,
                     }
                     self._save_fact_cache(cache_key, hypothesis, premise, res)
                     return res
@@ -592,155 +731,61 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
                     logger.debug(f"[{self.agent_id}] NLI validation error with {model_name}: {e}")
                     continue
 
-        # Heuristic Deterministic Fallback if LLM is unavailable (do NOT cache degraded heuristic results)
+        # Deterministic heuristic fallback if LLM is unavailable (not cached)
         overlap = self._compute_lexical_grounding(hypothesis, premise)
         verdict = "ENTAILMENT" if overlap > 0.45 else "NEUTRAL"
-        res = {
+        return {
             "nli_verdict": verdict,
-            "nli_confidence": 0.82 if verdict == "ENTAILMENT" else 0.55,
+            "nli_confidence": 0.75 if verdict == "ENTAILMENT" else 0.50,
             "numerical_match": True,
             "grounding_quote": premise[:120] if verdict == "ENTAILMENT" else "",
-            "reasoning": "Heuristic textual overlap validation against indexed premise.",
+            "reasoning": "Heuristic lexical overlap against cited source text (LLM unavailable).",
             "is_fallback": True,
         }
-        return res
 
     def _verify_numerical_anchoring(
-        self, 
-        hypothesis: str, 
-        premise: str, 
-        benchmarks: List[Dict[str, Any]] = None,
-        llm_match: bool = True
+        self,
+        hypothesis: str,
+        premise: str,
+        benchmarks: Optional[List[Dict[str, Any]]] = None,
+        llm_match: bool = True,
     ) -> bool:
-        """
-        Layer 2: Isolates numerical figures in the hypothesis and confirms they exist
-        in the premise or extracted benchmarks. Catches digit swapping and metric hallucinations.
-        """
+        """Check that numerical figures in the claim appear in the cited source text or its benchmarks."""
         if not llm_match:
             return False
 
-        # Extract percentages, decimals, multipliers, or unit numbers
-        numbers = re.findall(r'\b\d+(?:\.\d+)?(?:%|x|ms|s|k|M|B|G|fps|FLOPs)?\b', hypothesis)
-        # Filter out common years like 2023, 2024 unless critical
-        relevant_numbers = [n for n in numbers if not (len(n) == 4 and n.startswith(('19', '20')))]
-        
+        # Strip markdown URLs before extracting numbers so digits in URLs (e.g., 1706.03762) are not treated as metrics
+        claim_without_urls = INLINE_CITATION_RE.sub(r"\1", hypothesis)
+        numbers = re.findall(r"\b\d+(?:\.\d+)?(?:%|x|ms|s|k|M|B|G|fps|FLOPs)?\b", claim_without_urls)
+        relevant_numbers = [n for n in numbers if not (len(n) == 4 and n.startswith(("19", "20")))]
+
         if not relevant_numbers:
             return True
 
         premise_text = premise.lower()
-        benchmark_text = " ".join([
-            (b.get("snippet", "") if isinstance(b, dict) else str(b)).lower() 
+        benchmark_text = " ".join(
+            (b.get("snippet", "") if isinstance(b, dict) else str(b)).lower()
             for b in (benchmarks or [])
-        ])
+        )
 
         for num in relevant_numbers:
             clean_num = num.lower().replace("%", "").strip()
             if clean_num in premise_text or clean_num in benchmark_text:
                 continue
-            # If a specific numeric claim is completely missing, flag potential hallucination
             return False
 
         return True
 
-    def _calculate_epistemic_weight(
-        self, 
-        nli_eval: Dict[str, Any], 
-        metadata: Dict[str, Any], 
-        doi_verified: bool
-    ) -> Tuple[float, Dict[str, Any]]:
-        """
-        Layer 3: Epistemic Weighting (Source Credibility Calibration).
-        Combines NLI confidence with Crossref DOI verification, citation velocity, and grounding.
-        """
-        verdict = nli_eval.get("nli_verdict", "NEUTRAL")
-        base_nli = nli_eval.get("nli_confidence", 0.80)
-        
-        if verdict == "ENTAILMENT":
-            score = base_nli
-        elif verdict == "CONTRADICTION":
-            score = 0.25
-        else: # NEUTRAL
-            score = min(0.50, base_nli)
-
-        doi_boost = 0.05 if doi_verified else -0.04
-        score += doi_boost
-
-        # Citation Authority / Velocity Boost
-        velocity = metadata.get("citation_velocity", 0)
-        is_anchor = metadata.get("is_anchor", False)
-        authority_boost = 0.0
-        if is_anchor or velocity >= 15:
-            authority_boost = 0.08
-        elif velocity >= 5:
-            authority_boost = 0.04
-        score += authority_boost
-
-        # Grounding and Numerical Fidelity Multiplier
-        fidelity_adj = 0.0
-        if nli_eval.get("grounding_quote"):
-            fidelity_adj += 0.04
-        if not nli_eval.get("numerical_match", True):
-            fidelity_adj -= 0.15 # Strong penalty for unverified numbers
-
-        score += fidelity_adj
-
-        final_score = round(max(0.10, min(0.98, score)), 2)
-
-        breakdown = {
-            "base_nli_verdict": verdict,
-            "base_nli_conf": base_nli,
-            "doi_verified": doi_verified,
-            "doi_boost": doi_boost,
-            "authority_boost": authority_boost,
-            "fidelity_adjustment": fidelity_adj,
-            "final_epistemic_score": final_score
-        }
-        return final_score, breakdown
-
-    def _evaluate_cross_document_consensus(
-        self, 
-        validation_results: List[Dict[str, Any]]
-    ) -> Tuple[str, str, List[str]]:
-        """
-        Layer 4: Cross-Document Scientific Consensus Engine.
-        Analyzes findings across independent publications to identify consensus or scientific debates.
-        """
-        contradictions = [r for r in validation_results if r["nli_verdict"] == "CONTRADICTION"]
-        entailments = [r for r in validation_results if r["nli_verdict"] == "ENTAILMENT"]
-        
-        debate_points = []
-        if contradictions:
-            for c in contradictions:
-                debate_points.append(f"Contradiction identified in '{c['source_title']}': {c['hypothesis']}")
-            return (
-                "CONTESTED / SCIENTIFIC DEBATE",
-                f"Identified {len(contradictions)} conflicting assertions across literature regarding benchmark methodology or findings.",
-                debate_points
-            )
-
-        if len(entailments) >= 2:
-            return (
-                "CONSENSUS",
-                f"Empirical findings corroborated across {len(entailments)} independent scholarly sources with high epistemic grounding.",
-                []
-            )
-
-        return (
-            "EMERGING / PRELIMINARY",
-            "Findings are grounded in early-stage literature or preliminary preprints without extensive cross-source replication.",
-            []
-        )
-
     def _compute_lexical_grounding(self, hypothesis: str, premise: str) -> float:
         """Fallback word overlap ratio for offline environments."""
-        h_words = set(re.findall(r'\b\w{4,}\b', hypothesis.lower()))
-        p_words = set(re.findall(r'\b\w{4,}\b', premise.lower()))
+        clean_hyp = INLINE_CITATION_RE.sub(r"\1", hypothesis)
+        h_words = set(re.findall(r"\b\w{4,}\b", clean_hyp.lower()))
+        p_words = set(re.findall(r"\b\w{4,}\b", premise.lower()))
         if not h_words:
             return 0.5
-        overlap = len(h_words.intersection(p_words)) / len(h_words)
-        return overlap
+        return len(h_words.intersection(p_words)) / len(h_words)
 
-    async def _send_status_update(self, status: str, progress: float = None, task_id: str = None):
+    async def _send_status_update(self, status: str, progress: Optional[float] = None, task_id: Optional[str] = None):
         """Send status update to orchestrator."""
         status_message = self.create_message(
             receiver_id=self.orchestrator_id,
@@ -748,22 +793,22 @@ class AsyncFactCheckerAgent(AsyncBaseAgent, MCPClientMixin):
             payload=StatusUpdatePayload(
                 status=status,
                 progress=progress,
-                task_id=task_id
-            ).model_dump()
+                task_id=task_id,
+            ).model_dump(),
         )
         await self.send_message(status_message)
 
-    async def _send_error_status(self, error_message: str, task_id: str = None):
+    async def _send_error_status(self, error_message: str, task_id: Optional[str] = None):
         """Send error status to orchestrator."""
-        await self._send_status_update(f"fact_check_failed: {error_message}", 0.0, task_id)
+        await self._send_status_update(f"grounding_check_failed: {error_message}", 0.0, task_id)
 
-    def get_capabilities(self) -> Dict[str, str]:
+    def get_capabilities(self) -> Dict[str, Any]:
         """Return agent capabilities."""
         return {
             "agent_type": "fact_checker_agent",
-            "primary_function": "grounded_scientific_nli_verification",
-            "supported_tasks": ["fact_check"],
-            "features": "4_layer_verification_funnel, grounded_nli, numerical_anchoring, epistemic_weighting, consensus_detection, sqlite_cache",
+            "primary_function": "post_synthesis_report_grounding_check",
+            "supported_tasks": ["grounding_check", "fact_check"],
+            "features": "citation_claim_splitting, per_source_nli, numerical_anchoring, crossref_doi, sqlite_cache",
             "confidence_scoring": True,
-            "async_capable": True
+            "async_capable": True,
         }
