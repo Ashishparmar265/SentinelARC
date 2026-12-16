@@ -1,7 +1,7 @@
 # Agents Package
 
 # Async base
-from .async_base_agent import AsyncBaseAgent, MCPClientMixin
+from .async_base_agent import AsyncBaseAgent
 from .async_file_save_agent import AsyncFileSaveAgent
 
 try:
@@ -36,7 +36,6 @@ except ImportError:
 
 __all__ = [
     "AsyncBaseAgent",
-    "MCPClientMixin",
     "AsyncOrchestratorAgent",
     "AsyncSearchAgent", 
     "AsyncExtractionAgent",
