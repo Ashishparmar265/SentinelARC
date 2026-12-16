@@ -100,6 +100,10 @@ B2 and B3 were first shown by separate review tests that failed against the agen
 
 ## 6. Decisions and trade-offs
 
+### Known limitations
+- **Session cookie is not `HttpOnly`:** Streamlit does not support setting `HttpOnly` cookies directly from Python, so `sentinelarc_session` is read via `st.context.cookies` and written via a small JavaScript snippet (`Secure`, `SameSite=Strict`, TTL-scoped). Any XSS vulnerability in the frontend or embedded markdown could read the cookie.
+- **Account lockout is per username:** Repeated failed login attempts lock out the targeted username for 15 minutes regardless of client IP, allowing a targeted denial-of-service against a known username.
+
 - **Cookie mechanism:** cookies are read with `st.context.cookies` and set by a small JavaScript component. That means the cookie isn't `HttpOnly`, which Streamlit can't set itself, so an XSS bug could still steal it. It is `Secure` and `SameSite=Strict`, and expires.
 - **`privileged: true` stays on `synapse-agents`**, because the Phantom Supervisor (CRIU) checkpointing needs it. This is documented in the compose file.
 - **Lockout is per username:** anyone can lock out a specific user by repeatedly entering wrong passwords for 15 minutes. That was accepted as a trade-off for launch.
