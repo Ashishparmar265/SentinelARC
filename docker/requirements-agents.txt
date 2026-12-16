@@ -12,7 +12,6 @@ prometheus-fastapi-instrumentator>=6.1.0
 python-dotenv==1.0.0
 requests>=2.31.0
 orjson>=3.9.10
-ollama
 PyPDF2==3.0.1
 bcrypt==4.1.2
 passlib[bcrypt]

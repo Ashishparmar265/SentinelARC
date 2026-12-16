@@ -28,7 +28,7 @@ services:
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
       - ALLOWED_ROOTS=/app/output,/app/temp
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
-      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-llama3.1:8b}
+      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant}
       - METRICS_ENABLED=true
     env_file:
       - .env
@@ -215,7 +215,7 @@ services:
       - SYNAPSE_API_URL=http://synapse-agents:8000
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
-      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-llama3.1:8b}
+      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant}
     volumes:
       - ./streamlit_app.py:/app/streamlit_app.py
       - ./src:/app/src

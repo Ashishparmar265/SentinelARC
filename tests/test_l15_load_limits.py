@@ -12,7 +12,6 @@ from src.database import SessionLocal, Workflow
 
 def _setup_api_with_real_orchestrator(monkeypatch, fake_bus):
     monkeypatch.setenv("INTERNAL_API_KEY", "test-key-l15")
-    monkeypatch.setenv("START_OLLAMA", "false")
     orch = AsyncOrchestratorAgent("orchestrator", fake_bus, {})
     monkeypatch.setitem(async_main.state, "orchestrator", orch)
     monkeypatch.setitem(async_main.state, "initialized", True)

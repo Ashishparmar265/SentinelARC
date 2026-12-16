@@ -13,8 +13,8 @@ import streamlit_app
 @pytest.fixture
 def configured_api(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_KEY", "super-secret-internal-key")
-    monkeypatch.setenv("ALLOWED_CHAT_MODELS", "llama3.1:8b")
-    monkeypatch.setenv("START_OLLAMA", "false")
+    monkeypatch.setenv("ALLOWED_CHAT_MODELS", "qwen/qwen3.8-27b")
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
     mock_orch = MagicMock()
     mock_orch.start_research = AsyncMock()
     monkeypatch.setitem(async_main.state, "orchestrator", mock_orch)
@@ -63,7 +63,7 @@ def test_general_chat_auth_model_allowlist_and_limits(configured_api, monkeypatc
     headers = {"X-Internal-Key": "super-secret-internal-key"}
 
     # Auth required
-    assert client.post("/general_chat", json={"query": "hi", "model": "llama3.1:8b", "history": [], "user_id": 1}).status_code == 401
+    assert client.post("/general_chat", json={"query": "hi", "model": "qwen/qwen3.8-27b", "history": [], "user_id": 1}).status_code == 401
 
     # Disallowed model -> 400
     bad_model = client.post(
@@ -78,7 +78,7 @@ def test_general_chat_auth_model_allowlist_and_limits(configured_api, monkeypatc
         "/general_chat",
         json={
             "query": "hi",
-            "model": "llama3.1:8b",
+            "model": "qwen/qwen3.8-27b",
             "history": [{"type": "user", "content": "m"}] * 21,
             "user_id": 1,
         },
@@ -89,24 +89,44 @@ def test_general_chat_auth_model_allowlist_and_limits(configured_api, monkeypatc
     # Query > 4000 -> 422
     too_long_query = client.post(
         "/general_chat",
-        json={"query": "a" * 4001, "model": "llama3.1:8b", "history": [], "user_id": 1},
+        json={"query": "a" * 4001, "model": "qwen/qwen3.8-27b", "history": [], "user_id": 1},
         headers=headers,
     )
     assert too_long_query.status_code == 422
 
-    # Allowed model with mocked Ollama client -> 200
-    class _FakeOllama:
-        async def chat(self, **kwargs):
+    # Allowed model with mocked Groq AsyncGroq streaming client -> 200
+    class _Delta:
+        def __init__(self, content):
+            self.content = content
+
+    class _Choice:
+        def __init__(self, content):
+            self.delta = _Delta(content)
+
+    class _Chunk:
+        def __init__(self, content):
+            self.choices = [_Choice(content)]
+
+    class _FakeCompletions:
+        async def create(self, **kwargs):
             async def _gen():
-                yield {"message": {"content": "hello"}}
+                yield _Chunk("hello")
             return _gen()
 
-    import ollama
-    monkeypatch.setattr(ollama, "AsyncClient", lambda: _FakeOllama())
+    class _FakeChat:
+        def __init__(self):
+            self.completions = _FakeCompletions()
+
+    class _FakeAsyncGroq:
+        def __init__(self, api_key=None):
+            self.chat = _FakeChat()
+
+    import groq
+    monkeypatch.setattr(groq, "AsyncGroq", _FakeAsyncGroq)
 
     ok = client.post(
         "/general_chat",
-        json={"query": "hi", "model": "llama3.1:8b", "history": [], "user_id": 1},
+        json={"query": "hi", "model": "qwen/qwen3.8-27b", "history": [], "user_id": 1},
         headers=headers,
     )
     assert ok.status_code == 200
@@ -135,6 +155,6 @@ def test_streamlit_sends_internal_key_header(monkeypatch):
         assert res["status"] == "task_received"
         assert rsps.calls[0].request.headers["X-Internal-Key"] == "ui-secret-key"
 
-        chunks = list(streamlit_app.trigger_general_ai("hi", "llama3.1:8b", [], user_id=1))
+        chunks = list(streamlit_app.trigger_general_ai("hi", "qwen/qwen3.8-27b", [], user_id=1))
         assert chunks == ["chunk1"]
         assert rsps.calls[1].request.headers["X-Internal-Key"] == "ui-secret-key"

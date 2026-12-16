@@ -1,11 +1,5 @@
-# Use official Ollama image to copy the binary
-FROM ollama/ollama:latest AS ollama-source
-
 # Use official Python slim base (minimal but sufficient)
 FROM python:3.11-slim AS base
-
-# Copy Ollama binary from official image
-COPY --from=ollama-source /usr/bin/ollama /usr/local/bin/ollama
 
 # Set working directory
 WORKDIR /app

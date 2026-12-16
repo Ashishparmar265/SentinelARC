@@ -321,6 +321,17 @@ def _internal_api_headers() -> Dict[str, str]:
     return {"X-Internal-Key": api_key} if api_key else {}
 
 
+def _extract_error_detail(resp: requests.Response) -> str:
+    """Extract a readable error detail from a FastAPI error response without leaking stack traces."""
+    try:
+        detail = resp.json().get("detail")
+        if detail:
+            return str(detail)
+    except Exception:
+        pass
+    return (resp.text or "").strip() or f"HTTP {resp.status_code}"
+
+
 def trigger_research(query: str, user_id: int) -> dict:
     """Call the FastAPI /research endpoint."""
     task_id = f"task_{user_id}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
@@ -332,11 +343,7 @@ def trigger_research(query: str, user_id: int) -> dict:
         timeout=(5, None),
     )
     if resp.status_code >= 400:
-        detail = None
-        try:
-            detail = resp.json().get("detail")
-        except Exception:
-            detail = resp.text or f"HTTP {resp.status_code}"
+        detail = _extract_error_detail(resp)
         raise RuntimeError(detail or f"Research request rejected (HTTP {resp.status_code})")
     return resp.json()
 
@@ -356,7 +363,8 @@ def trigger_general_ai(query: str, model: str, chat_history: list, user_id: int)
         stream=True,
         timeout=(10, None),
     ) as resp:
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise RuntimeError(_extract_error_detail(resp))
         for chunk in resp.iter_content(chunk_size=None, decode_unicode=True):
             if chunk:
                 yield chunk
@@ -943,11 +951,12 @@ def main():
                 st.rerun()
 
             if st.session_state.get("mode") == "General AI":
+                default_models = "qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant"
                 allowed_models = [
                     m.strip()
-                    for m in os.getenv("ALLOWED_CHAT_MODELS", "llama3.1:8b").split(",")
+                    for m in os.getenv("ALLOWED_CHAT_MODELS", default_models).split(",")
                     if m.strip()
-                ] or ["llama3.1:8b"]
+                ] or ["qwen/qwen3.8-27b"]
                 st.session_state["ai_model"] = st.selectbox(
                     "**Model Selection**",
                     allowed_models
@@ -1020,12 +1029,28 @@ def main():
             st.session_state["chat_history"].append({"type": "assistant", "content": ""})
             placeholder = st.empty()
             full_resp = ""
-            for chunk in trigger_general_ai(prompt, st.session_state.get("ai_model", "llama3.1:8b"), st.session_state["chat_history"][:-1], user_id):
-                full_resp += chunk
-                placeholder.markdown(full_resp + "▌")
-            st.session_state["chat_history"][-1]["content"] = full_resp
-            placeholder.markdown(full_resp)
-            st.rerun()
+            selected_model = st.session_state.get("ai_model", "qwen/qwen3.8-27b")
+            try:
+                for chunk in trigger_general_ai(
+                    prompt,
+                    selected_model,
+                    st.session_state["chat_history"][:-1],
+                    user_id,
+                ):
+                    full_resp += chunk
+                    placeholder.markdown(full_resp + "▌")
+                st.session_state["chat_history"][-1]["content"] = full_resp
+                placeholder.markdown(full_resp)
+                st.rerun()
+            except Exception as e:
+                if (
+                    st.session_state.get("chat_history")
+                    and st.session_state["chat_history"][-1].get("type") == "assistant"
+                    and not st.session_state["chat_history"][-1].get("content")
+                ):
+                    st.session_state["chat_history"].pop()
+                placeholder.empty()
+                st.error(f"General AI chat unavailable: {e}")
         else:
             try:
                 st.session_state.pop("last_workflow_error", None)

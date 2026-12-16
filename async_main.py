@@ -7,7 +7,6 @@ import asyncio
 import logging
 import os
 import secrets
-import shutil
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -86,7 +85,10 @@ def validate_required_env() -> str:
 
 
 def get_allowed_chat_models() -> set[str]:
-    raw = os.getenv("ALLOWED_CHAT_MODELS", "llama3.1:8b")
+    raw = os.getenv(
+        "ALLOWED_CHAT_MODELS",
+        "qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant",
+    )
     return {m.strip() for m in raw.split(",") if m.strip()}
 
 
@@ -167,12 +169,6 @@ async def startup_event():
         from src.agents.async_base_agent import start_metrics_server
         asyncio.create_task(start_metrics_server(9090))
         logger.info("Prometheus metrics server task started on port 9090")
-
-    if shutil.which("ollama") and os.getenv("START_OLLAMA", "true").lower() == "true":
-        import subprocess
-        subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        await asyncio.sleep(5)  # Wait for server to be ready
-        logger.info("Ollama server started in background")
     
 
 @app.get("/health")
@@ -362,35 +358,58 @@ async def general_chat(
             detail=f"Model '{request.model}' is not in ALLOWED_CHAT_MODELS.",
         )
 
+    groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not groq_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="General AI chat is unavailable: GROQ_API_KEY is not configured.",
+        )
+
     from fastapi.responses import StreamingResponse
-    from ollama import AsyncClient
-    
+    from groq import AsyncGroq
+
     messages = []
     for item in request.history:
         role = item.get("type", "user")
-        if role == "report": continue
-        if role == "assistant": role = "assistant"
+        if role == "report":
+            continue
+        if role == "assistant":
+            role = "assistant"
         messages.append({"role": role, "content": item.get("content", "")})
-    
+
     messages.append({"role": "user", "content": request.query})
-    
+
+    try:
+        logger.info(f"Groq General AI Chat (Streaming): Executing {request.model}")
+        client = AsyncGroq(api_key=groq_api_key)
+        stream = await client.chat.completions.create(
+            model=request.model,
+            messages=messages,
+            stream=True,
+        )
+    except Exception as e:
+        logger.error(f"Groq general_chat initialization failed for model {request.model}: {e}")
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Chat model '{request.model}' is currently unavailable. "
+                "Verify GROQ_API_KEY and ALLOWED_CHAT_MODELS."
+            ),
+        ) from None
+
     async def generate_response():
         try:
-            logger.info(f"Ollama Proxy (Streaming): Executing {request.model}")
-            client = AsyncClient()
-            async for chunk in await client.chat(
-                model=request.model,
-                messages=messages,
-                stream=True,
-                options={"num_thread": 8}
-            ):
-                content = chunk['message']['content']
+            async for chunk in stream:
+                choices = getattr(chunk, "choices", None)
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                content = getattr(delta, "content", None) if delta is not None else None
                 if content:
-                    # Yield as a JSON-encoded line or plain text
                     yield content
         except Exception as e:
-            logger.error(f"Ollama streaming failed: {e}")
-            yield f"\n[Error: {str(e)}]"
+            logger.error(f"Groq streaming failed for model {request.model}: {e}")
+            yield f"\n[Error: Model '{request.model}' response was interrupted.]"
 
     return StreamingResponse(generate_response(), media_type="text/plain")
 
