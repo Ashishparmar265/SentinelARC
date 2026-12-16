@@ -420,3 +420,6 @@ document/
 output/
 data/
 backups/
+
+# Personal notes (untracked)
+private-notes/
