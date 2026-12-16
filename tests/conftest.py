@@ -50,7 +50,7 @@ def make_sample_pdf_bytes(
     c = canvas.Canvas(buf, pagesize=letter)
     c.setFont("Helvetica", 10)
     y = 740
-    # Split into readable lines so PyPDF2 extracts plenty of text (>200 chars)
+    # Split into readable lines so pypdf extracts plenty of text (>200 chars)
     words = text.split()
     line = ""
     for w in words:

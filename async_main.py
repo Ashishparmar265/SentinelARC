@@ -8,6 +8,7 @@ import logging
 import os
 import secrets
 import sys
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -30,10 +31,7 @@ from src.database import SessionLocal, Workflow, init_db
 from src.message_bus.rabbitmq_bus import RabbitMQBus
 from src.protocols.acp_schema import ACPMessage, ACPMsgType, TaskAssignPayload
 
-# Initialize FastAPI
-app = FastAPI(title="SentinelARC API")
-
-# Global state for agents
+# Global state for agents (initialized during FastAPI lifespan)
 state = {
     "message_bus": None,
     "agents": [],
@@ -157,18 +155,42 @@ async def initialize_system():
     except Exception as e:
         logger.error(f"Failed to initialize system: {e}")
 
-@app.on_event("startup")
-async def startup_event():
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Initialize RabbitMQ/agents on startup and clean up resources on shutdown."""
     load_dotenv()
     validate_required_env()
 
-    # Start initialization in the background
-    asyncio.create_task(initialize_system())
+    init_task = asyncio.create_task(initialize_system())
+    metrics_task = None
 
     if os.getenv("METRICS_ENABLED", "false").lower() == "true":
         from src.agents.async_base_agent import start_metrics_server
-        asyncio.create_task(start_metrics_server(9090))
+
+        metrics_task = asyncio.create_task(start_metrics_server(9090))
         logger.info("Prometheus metrics server task started on port 9090")
+
+    try:
+        yield
+    finally:
+        if not init_task.done():
+            init_task.cancel()
+        if metrics_task and not metrics_task.done():
+            metrics_task.cancel()
+        for agent in state.get("agents") or []:
+            try:
+                await agent.stop()
+            except Exception as stop_err:
+                logger.warning(f"Error stopping agent on shutdown: {stop_err}")
+        bus = state.get("message_bus")
+        if bus is not None and callable(getattr(bus, "disconnect", None)):
+            try:
+                await bus.disconnect()
+            except Exception as bus_err:
+                logger.warning(f"Error disconnecting message bus on shutdown: {bus_err}")
+
+
+app = FastAPI(title="SentinelARC API", lifespan=lifespan)
 
 
 @app.get("/health")

@@ -1,4 +1,4 @@
-"""Tests for L12: AsyncGroq in search & fact-checker, threaded PyPDF2, and 20 MB PDF cap."""
+"""Tests for L12: AsyncGroq in search & fact-checker, threaded pypdf, and 20 MB PDF cap."""
 
 import asyncio
 from pathlib import Path

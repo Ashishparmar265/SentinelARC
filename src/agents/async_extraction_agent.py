@@ -62,7 +62,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
 
     Capabilities:
     - High-throughput parallel batch extraction
-    - Native PyPDF2 stream parsing for arXiv & open-access PDFs
+    - Native pypdf stream parsing for arXiv & open-access PDFs
     - Open-access full-text discovery (Unpaywall / CORE)
     - SSRF-guarded httpx + trafilatura web article extraction
     - IMRAD academic section segmentation & reference stripping
@@ -532,10 +532,10 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             return raw if len(raw) > 1000 else None
 
     def _extract_pdf_text_sync(self, pdf_bytes: bytes) -> str | None:
-        """Parse PDF bytes via PyPDF2 on a worker thread."""
-        import PyPDF2
+        """Parse PDF bytes via pypdf on a worker thread."""
+        import pypdf
 
-        reader = PyPDF2.PdfReader(io.BytesIO(pdf_bytes))
+        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
         extracted_pages = []
         max_pages = min(12, len(reader.pages))
         for i in range(max_pages):
