@@ -8,6 +8,7 @@ to specialized companion agents.
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -70,25 +71,104 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         
         logger.info(f"[{self.agent_id}] Async Orchestrator initialized (Lean Stateless State Machine)")
 
-    def recover_interrupted_workflows(self) -> int:
-        """Mark any orphaned in_progress workflows from prior runs as failed on startup."""
+    @staticmethod
+    def _json_loads_safe(raw: Optional[str], default: Any):
+        if not raw:
+            return default
+        try:
+            return json.loads(raw)
+        except Exception:
+            return default
+
+    @classmethod
+    def _row_to_workflow(cls, row: Workflow) -> Dict[str, Any]:
+        return {
+            "task_id": row.task_id,
+            "user_id": row.user_id,
+            "query": row.query,
+            "search_results": cls._json_loads_safe(getattr(row, "search_results_json", None), []),
+            "extracted_content": cls._json_loads_safe(getattr(row, "extracted_content_json", None), []),
+            "synthesis_report": cls._json_loads_safe(getattr(row, "synthesis_report_json", None), {}),
+            "fact_check_results": cls._json_loads_safe(getattr(row, "grounding_results_json", None), {}),
+            "search_retries": getattr(row, "search_retries", 0) or 0,
+            "start_time": row.created_at,
+            "stage": row.stage or "search",
+            "stage_started_at": getattr(row, "stage_started_at", None) or row.updated_at or row.created_at,
+            "status": row.status or "in_progress",
+            "error": row.error,
+            "fallback_dispatched": bool(getattr(row, "fallback_dispatched", False)),
+            "updated_at": row.updated_at,
+        }
+
+    def _load_workflow_from_db(self, task_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not task_id:
+            return None
+        db = SessionLocal()
+        try:
+            row = db.query(Workflow).filter(Workflow.task_id == task_id).first()
+            if row is None:
+                return None
+            return self._row_to_workflow(row)
+        except Exception as exc:
+            logger.warning(f"[{self.agent_id}] Failed to load workflow {task_id} from SQLite: {exc}")
+            return None
+        finally:
+            db.close()
+
+    def _load_in_progress_workflows_from_db(self):
+        """Ensure any active in_progress rows in SQLite are mirrored in active_workflows."""
+        db = SessionLocal()
+        try:
+            rows = db.query(Workflow).filter(Workflow.status == "in_progress").all()
+            for row in rows:
+                if row.task_id not in self.active_workflows:
+                    self.active_workflows[row.task_id] = self._row_to_workflow(row)
+        except Exception as exc:
+            logger.debug(f"[{self.agent_id}] Failed to sync active workflows from SQLite: {exc}")
+        finally:
+            db.close()
+
+    def recover_interrupted_workflows(self, stale_minutes: Optional[int] = None) -> int:
+        """
+        On startup, fail stale orphaned in_progress workflows older than STALE_WORKFLOW_MINUTES
+        and reload recent in_progress workflows from SQLite so worker restarts resume cleanly.
+        """
+        if stale_minutes is None:
+            try:
+                stale_minutes = int(os.getenv("STALE_WORKFLOW_MINUTES", "15"))
+            except ValueError:
+                stale_minutes = 15
+
         db = SessionLocal()
         updated = 0
+        resumed = 0
         try:
             now = _utcnow()
+            cutoff = now - timedelta(minutes=max(1, stale_minutes))
             orphans = db.query(Workflow).filter(Workflow.status == "in_progress").all()
             for row in orphans:
-                row.status = "failed"
-                row.error = "Interrupted by server restart"
-                row.updated_at = now
-                updated += 1
+                ts = row.updated_at or row.created_at
+                if ts is not None and ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                if ts is not None and ts < cutoff:
+                    row.status = "failed"
+                    row.error = "Interrupted by server restart"
+                    row.updated_at = now
+                    updated += 1
+                else:
+                    self.active_workflows[row.task_id] = self._row_to_workflow(row)
+                    resumed += 1
             if updated:
                 db.commit()
                 logger.warning(
-                    f"[{self.agent_id}] Marked {updated} orphaned in_progress workflow(s) as failed after restart."
+                    f"[{self.agent_id}] Marked {updated} stale orphaned in_progress workflow(s) as failed after restart."
+                )
+            if resumed:
+                logger.info(
+                    f"[{self.agent_id}] Reloaded {resumed} active in_progress workflow(s) from SQLite."
                 )
         except Exception as e:
-            logger.warning(f"[{self.agent_id}] Failed to recover orphaned workflows on startup: {e}")
+            logger.warning(f"[{self.agent_id}] Failed to recover workflows from SQLite on startup: {e}")
         finally:
             db.close()
         return updated
@@ -158,13 +238,22 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         context: str = "message",
         require_in_progress: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        """Look up an active workflow by task_id; ignore if missing or (optionally) non-in_progress."""
-        if not task_id or task_id not in self.active_workflows:
+        """Look up an active workflow in memory or SQLite; ignore if missing or non-in_progress."""
+        if not task_id:
             logger.warning(
                 f"[{self.agent_id}] Ignoring {context} for unknown/missing task_id: {task_id!r}"
             )
             return None
-        workflow = self.active_workflows[task_id]
+        workflow = self.active_workflows.get(task_id)
+        if workflow is None:
+            workflow = self._load_workflow_from_db(task_id)
+            if workflow is not None:
+                self.active_workflows[task_id] = workflow
+        if workflow is None:
+            logger.warning(
+                f"[{self.agent_id}] Ignoring {context} for unknown/missing task_id: {task_id!r}"
+            )
+            return None
         if require_in_progress and workflow.get("status") != "in_progress":
             logger.info(
                 f"[{self.agent_id}] Ignoring {context} for task {task_id}: "
@@ -199,11 +288,16 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
                 self.active_workflows.pop(k, None)
 
     def _persist_workflow(self, workflow: Dict[str, Any]):
-        """Persist workflow status, stage, and error to SQLite workflows table."""
+        """Persist full workflow state, stage, results, and error to SQLite workflows table."""
         try:
             db = SessionLocal()
             try:
                 now = _utcnow()
+                search_json = json.dumps(workflow.get("search_results", []))
+                extract_json = json.dumps(workflow.get("extracted_content", []))
+                synth_json = json.dumps(workflow.get("synthesis_report", {}))
+                grounding_json = json.dumps(workflow.get("fact_check_results", {}))
+
                 row = db.query(Workflow).filter(Workflow.task_id == workflow["task_id"]).first()
                 if row is None:
                     row = Workflow(
@@ -213,6 +307,13 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
                         status=workflow.get("status", "in_progress"),
                         stage=workflow.get("stage", "search"),
                         error=workflow.get("error"),
+                        stage_started_at=workflow.get("stage_started_at") or workflow.get("start_time") or now,
+                        search_retries=workflow.get("search_retries", 0),
+                        fallback_dispatched=bool(workflow.get("fallback_dispatched", False)),
+                        search_results_json=search_json,
+                        extracted_content_json=extract_json,
+                        synthesis_report_json=synth_json,
+                        grounding_results_json=grounding_json,
                         created_at=workflow.get("start_time") or now,
                         updated_at=workflow.get("updated_at") or now,
                     )
@@ -221,6 +322,13 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
                     row.status = workflow.get("status", row.status)
                     row.stage = workflow.get("stage", row.stage)
                     row.error = workflow.get("error")
+                    row.stage_started_at = workflow.get("stage_started_at") or row.stage_started_at
+                    row.search_retries = workflow.get("search_retries", row.search_retries)
+                    row.fallback_dispatched = bool(workflow.get("fallback_dispatched", False))
+                    row.search_results_json = search_json
+                    row.extracted_content_json = extract_json
+                    row.synthesis_report_json = synth_json
+                    row.grounding_results_json = grounding_json
                     row.updated_at = workflow.get("updated_at") or now
                 db.commit()
             finally:
@@ -264,6 +372,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
 
     async def check_stage_timeouts(self):
         """Expire any in_progress workflow whose current stage exceeded its configured timeout."""
+        self._load_in_progress_workflows_from_db()
         now = _utcnow()
         for task_id, workflow in list(self.active_workflows.items()):
             if self._is_task_cancelled(task_id) or workflow.get("status") != "in_progress":
@@ -307,6 +416,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             "word_count": len(fallback_text.split()),
         }
         workflow["fallback_dispatched"] = True
+        self._persist_workflow(workflow)
 
         if from_file_save_failure:
             # Avoid dispatching back to file_save_agent if file_save_agent itself failed;
@@ -347,7 +457,17 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
     async def handle_message(self, message: ACPMessage):
         """Handle incoming ACP messages asynchronously."""
         try:
-            if message.msg_type == ACPMsgType.STATUS_UPDATE:
+            if message.msg_type == ACPMsgType.TASK_ASSIGN:
+                payload = TaskAssignPayload(**message.payload)
+                if payload.task_type in ("start_research", "research_query"):
+                    task_data = payload.task_data or {}
+                    query = task_data.get("query", "")
+                    user_id = task_data.get("user_id", 0)
+                    task_id = task_data.get("task_id")
+                    await self.start_research(query=query, user_id=user_id, task_id=task_id)
+                else:
+                    logger.warning(f"[{self.agent_id}] Unknown TASK_ASSIGN type: {payload.task_type}")
+            elif message.msg_type == ACPMsgType.STATUS_UPDATE:
                 await self._handle_status_update(message)
             elif message.msg_type == ACPMsgType.DATA_SUBMIT:
                 await self._handle_data_submission(message)
@@ -392,7 +512,11 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             task_id = generate_task_id()
 
         if task_id not in self.active_workflows:
-            self.register_workflow(query, user_id, task_id)
+            existing = self._load_workflow_from_db(task_id)
+            if existing is not None:
+                self.active_workflows[task_id] = existing
+            else:
+                self.register_workflow(query, user_id, task_id)
 
         logger.info(f"[{self.agent_id}] 🚀 Starting Research Pipeline (Task: {task_id}, User: {user_id}): '{query}'")
         await self._broadcast_log("INFO", f"Research workflow initiated (Task: {task_id}): '{query}'")
@@ -517,6 +641,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         merged_results = self._merge_and_dedupe_papers(workflow.get("search_results", []), results)
         workflow["search_results"] = merged_results
         workflow["updated_at"] = _utcnow()
+        self._persist_workflow(workflow)
         
         logger.info(
             f"[{self.agent_id}] Task {workflow['task_id']}: Acquired {len(results)} candidates "
@@ -561,6 +686,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             extracted_items = [data]
             
         workflow["extracted_content"] = extracted_items
+        self._persist_workflow(workflow)
         logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Extraction complete ({len(extracted_items)} sources). Dispatching synthesis...")
         await self._assign_synthesis_task(workflow["task_id"])
 
@@ -630,6 +756,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         if isinstance(workflow.get("synthesis_report"), dict) and results_data.get("grounded_report"):
             workflow["synthesis_report"]["report_content"] = results_data["grounded_report"]
             workflow["synthesis_report"]["word_count"] = len(results_data["grounded_report"].split())
+        self._persist_workflow(workflow)
 
         conf_display = f"{overall_confidence:.2f}" if overall_confidence is not None else "unverified (None)"
         logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Grounding check confidence: {conf_display}. Dispatching file save...")

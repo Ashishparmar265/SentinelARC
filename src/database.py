@@ -184,6 +184,13 @@ class Workflow(Base):
     status = Column(String(32), nullable=False, default="in_progress", index=True)
     stage = Column(String(32), nullable=False, default="search")
     error = Column(Text, nullable=True)
+    stage_started_at = Column(DateTime(timezone=True), nullable=True)
+    search_retries = Column(Integer, nullable=False, default=0)
+    fallback_dispatched = Column(Boolean, nullable=False, default=False)
+    search_results_json = Column(Text, nullable=True)
+    extracted_content_json = Column(Text, nullable=True)
+    synthesis_report_json = Column(Text, nullable=True)
+    grounding_results_json = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=func.now())
 
@@ -223,6 +230,21 @@ def init_db():
             sess_cols = {row[1] for row in sess_res.fetchall()}
             if "expires_at" not in sess_cols:
                 conn.execute(text("ALTER TABLE user_sessions ADD COLUMN expires_at DATETIME"))
+
+            wf_res = conn.execute(text("PRAGMA table_info(workflows)"))
+            wf_cols = {row[1] for row in wf_res.fetchall()}
+            workflow_alterations = {
+                "stage_started_at": "DATETIME",
+                "search_retries": "INTEGER DEFAULT 0",
+                "fallback_dispatched": "BOOLEAN DEFAULT 0",
+                "search_results_json": "TEXT",
+                "extracted_content_json": "TEXT",
+                "synthesis_report_json": "TEXT",
+                "grounding_results_json": "TEXT",
+            }
+            for col_name, col_def in workflow_alterations.items():
+                if col_name not in wf_cols:
+                    conn.execute(text(f"ALTER TABLE workflows ADD COLUMN {col_name} {col_def}"))
 
             # One-time migration: purge pre-hardening plaintext/non-expiring session tokens
             mig_name = "s4_purge_plaintext_sessions_v1"

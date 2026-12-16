@@ -101,11 +101,11 @@ class FakeMessageBus:
     async def unsubscribe_agent(self, agent_id: str):
         self.agent_subscribers.pop(agent_id, None)
 
-    async def subscribe_topic(self, topic: str, callback: Callable):
+    async def subscribe_topic(self, topic: str, callback: Callable, subscriber_id: Optional[str] = None):
         self.topic_subscribers.setdefault(topic, set()).add(callback)
 
-    async def unsubscribe_topic(self, topic: str, callback: Callable):
-        if topic in self.topic_subscribers:
+    async def unsubscribe_topic(self, topic: str, callback: Optional[Callable] = None, subscriber_id: Optional[str] = None):
+        if topic in self.topic_subscribers and callback is not None:
             self.topic_subscribers[topic].discard(callback)
 
     async def publish_message(self, message: ACPMessage):

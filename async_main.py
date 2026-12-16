@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 from src.database import SessionLocal, Workflow, init_db
 from src.agents.async_base_agent import generate_task_id
 from src.message_bus.rabbitmq_bus import RabbitMQBus
+from src.protocols.acp_schema import ACPMessage, ACPMsgType, TaskAssignPayload
 from src.agents.async_orchestrator import AsyncOrchestratorAgent
 from src.agents.async_search_agent import AsyncSearchAgent
 from src.agents.async_extraction_agent import AsyncExtractionAgent
@@ -114,7 +115,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 async def initialize_system():
-    """Starts RabbitMQ and initializes all agents once."""
+    """Connects to RabbitMQ via aio-pika and optionally starts in-process agents."""
     if state["initialized"]:
         return
 
@@ -126,26 +127,29 @@ async def initialize_system():
     mcp_servers: Dict[str, str] = {}
 
     try:
-        logger.info("📡 Connecting to RabbitMQ...")
+        logger.info("📡 Connecting to RabbitMQ (aio-pika)...")
         state["message_bus"] = RabbitMQBus(rabbitmq_url)
         if not await state["message_bus"].connect():
-            raise Exception("RabbitMQ connection failed")
+            raise RuntimeError("RabbitMQ connection failed")
 
-        logger.info("🤖 Initializing Multi-Agent Swarm...")
-        
-        state["agents"] = [
-            AsyncOrchestratorAgent("orchestrator", state["message_bus"], mcp_servers),
-            AsyncSearchAgent("search_agent", state["message_bus"], mcp_servers),
-            AsyncExtractionAgent("extraction_agent", state["message_bus"], mcp_servers),
-            AsyncFactCheckerAgent("fact_checker_agent", state["message_bus"], mcp_servers),
-            AsyncSynthesisAgent("synthesis_agent", state["message_bus"], mcp_servers),
-            AsyncFileSaveAgent("file_save_agent", state["message_bus"], mcp_servers),
-            AsyncLoggerAgent("logger_agent", state["message_bus"], mcp_servers)
-        ]
+        if os.getenv("RUN_IN_PROCESS_AGENTS", "false").lower() == "true":
+            logger.info("🤖 Initializing Multi-Agent Swarm in-process...")
+            state["agents"] = [
+                AsyncOrchestratorAgent("orchestrator", state["message_bus"], mcp_servers),
+                AsyncSearchAgent("search_agent", state["message_bus"], mcp_servers),
+                AsyncExtractionAgent("extraction_agent", state["message_bus"], mcp_servers),
+                AsyncFactCheckerAgent("fact_checker_agent", state["message_bus"], mcp_servers),
+                AsyncSynthesisAgent("synthesis_agent", state["message_bus"], mcp_servers),
+                AsyncFileSaveAgent("file_save_agent", state["message_bus"], mcp_servers),
+                AsyncLoggerAgent("logger_agent", state["message_bus"], mcp_servers),
+            ]
+            await asyncio.gather(*[agent.start() for agent in state["agents"]])
+            state["orchestrator"] = state["agents"][0]
+        else:
+            state["agents"] = []
+            state["orchestrator"] = None
+            logger.info("🐇 API gateway connected to RabbitMQ; agent workers run in separate processes.")
 
-        # Start all agents
-        await asyncio.gather(*[agent.start() for agent in state["agents"]])
-        state["orchestrator"] = state["agents"][0]
         state["initialized"] = True
         logger.info("✅ System Ready and Listening on Port 8000")
     except Exception as e:
@@ -173,10 +177,16 @@ async def startup_event():
 
 @app.get("/health")
 async def health():
+    bus = state.get("message_bus")
+    bus_ok = bool(bus and getattr(bus, "is_connected", False))
+    orch = state.get("orchestrator")
+    ready = bool(state["initialized"] and (orch is not None or bus_ok))
     return {
-        "status": "healthy" if state["initialized"] else "initializing",
+        "status": "healthy" if ready else "initializing",
+        "mode": "in-process" if orch is not None else "distributed-workers",
+        "bus_connected": bus_ok,
         "agents_active": len(state["agents"]),
-        "orchestrator_ready": state["orchestrator"] is not None
+        "orchestrator_ready": orch is not None or bus_ok,
     }
 
 def _int_env(name: str, default: int) -> int:
@@ -254,6 +264,39 @@ def check_workflow_limits(
     return None
 
 
+def register_workflow_in_db(query: str, user_id: int, task_id: Optional[str] = None) -> str:
+    """Persist an initial in_progress workflow row in SQLite before dispatching to RabbitMQ."""
+    if not task_id or task_id == "default_task":
+        task_id = generate_task_id()
+    now = datetime.now(timezone.utc)
+    db = SessionLocal()
+    try:
+        existing = db.query(Workflow).filter(Workflow.task_id == task_id).first()
+        if existing is None:
+            db.add(
+                Workflow(
+                    task_id=task_id,
+                    user_id=user_id,
+                    query=query,
+                    status="in_progress",
+                    stage="search",
+                    stage_started_at=now,
+                    search_retries=0,
+                    fallback_dispatched=False,
+                    search_results_json="[]",
+                    extracted_content_json="[]",
+                    synthesis_report_json="{}",
+                    grounding_results_json="{}",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            db.commit()
+    finally:
+        db.close()
+    return task_id
+
+
 @app.post("/research")
 async def start_research(
     request: ResearchRequest,
@@ -261,10 +304,12 @@ async def start_research(
     _: str = Depends(verify_internal_key),
 ):
     orch = state["orchestrator"]
-    if not orch:
+    bus = state.get("message_bus")
+    bus_ready = bool(state["initialized"] and bus and getattr(bus, "is_connected", False))
+    if not orch and not bus_ready:
         raise HTTPException(status_code=503, detail="System initializing, please wait...")
 
-    orch_active = getattr(orch, "active_workflows", None)
+    orch_active = getattr(orch, "active_workflows", None) if orch is not None else None
     rejection = check_workflow_limits(
         request.user_id,
         orch_active if isinstance(orch_active, dict) else None,
@@ -273,12 +318,32 @@ async def start_research(
         raise HTTPException(status_code=429, detail=rejection)
 
     task_id = request.task_id if request.task_id and request.task_id != "default_task" else generate_task_id()
-    if isinstance(orch_active, dict) and callable(getattr(orch, "register_workflow", None)):
-        task_id = orch.register_workflow(request.query, request.user_id, task_id)
+    if orch is not None:
+        if isinstance(orch_active, dict) and callable(getattr(orch, "register_workflow", None)):
+            task_id = orch.register_workflow(request.query, request.user_id, task_id)
+        logger.info(f"📥 Received Research Request: {request.query} from User {request.user_id} (task_id: {task_id})")
+        background_tasks.add_task(orch.start_research, request.query, request.user_id, task_id)
+    else:
+        task_id = register_workflow_in_db(request.query, request.user_id, task_id)
+        msg = ACPMessage(
+            sender_id="api_gateway",
+            receiver_id="orchestrator",
+            msg_type=ACPMsgType.TASK_ASSIGN,
+            payload=TaskAssignPayload(
+                task_type="start_research",
+                task_data={
+                    "query": request.query,
+                    "user_id": request.user_id,
+                    "task_id": task_id,
+                },
+                priority=1,
+            ).model_dump(),
+        )
+        await bus.publish_message(msg)
+        logger.info(
+            f"📥 Dispatched Research Request via RabbitMQ: {request.query} from User {request.user_id} (task_id: {task_id})"
+        )
 
-    logger.info(f"📥 Received Research Request: {request.query} from User {request.user_id} (task_id: {task_id})")
-    background_tasks.add_task(orch.start_research, request.query, request.user_id, task_id)
-    
     return {
         "status": "task_received",
         "task_id": task_id,

@@ -48,6 +48,152 @@ services:
       - "8000:8000"
     command: ["python", "async_main.py"]
 
+  worker-orchestrator:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-orchestrator
+    env_file:
+      - .env
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - ALLOWED_ROOTS=/app/output,/app/temp
+      - PYTHONPATH=/app
+      - LOG_LEVEL=INFO
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./output:/app/output
+      - ./temp:/app/temp
+      - ./logs:/app/logs
+    command: ["python", "-m", "src.worker", "--agent", "orchestrator"]
+
+  worker-search:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-search
+    env_file:
+      - .env
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - PYTHONPATH=/app
+      - LOG_LEVEL=INFO
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["python", "-m", "src.worker", "--agent", "search_agent"]
+
+  worker-extraction:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-extraction
+    env_file:
+      - .env
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - PYTHONPATH=/app
+      - LOG_LEVEL=INFO
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["python", "-m", "src.worker", "--agent", "extraction_agent"]
+
+  worker-grounding:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-grounding
+    env_file:
+      - .env
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - PYTHONPATH=/app
+      - LOG_LEVEL=INFO
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["python", "-m", "src.worker", "--agent", "fact_checker_agent"]
+
+  worker-synthesis:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-synthesis
+    env_file:
+      - .env
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - PYTHONPATH=/app
+      - LOG_LEVEL=INFO
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["python", "-m", "src.worker", "--agent", "synthesis_agent"]
+
+  worker-file-save:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-file-save
+    env_file:
+      - .env
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - ALLOWED_ROOTS=/app/output,/app/temp
+      - PYTHONPATH=/app
+      - LOG_LEVEL=INFO
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./output:/app/output
+      - ./temp:/app/temp
+      - ./logs:/app/logs
+    command: ["python", "-m", "src.worker", "--agent", "file_save_agent"]
+
+  worker-logger:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-logger
+    env_file:
+      - .env
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - PYTHONPATH=/app
+      - LOG_LEVEL=INFO
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["python", "-m", "src.worker", "--agent", "logger_agent"]
+
   synapse-streamlit:
     build:
       context: .

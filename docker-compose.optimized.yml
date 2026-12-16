@@ -49,6 +49,166 @@ services:
     networks:
       - synapse-network
 
+  worker-orchestrator:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-orchestrator
+    restart: always
+    command: ["python", "-m", "src.worker", "--agent", "orchestrator"]
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - ALLOWED_ROOTS=/app/output,/app/temp
+      - METRICS_ENABLED=false
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./output:/app/output
+      - ./temp:/app/temp
+      - ./logs:/app/logs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - synapse-network
+
+  worker-search:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-search
+    restart: always
+    command: ["python", "-m", "src.worker", "--agent", "search_agent"]
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - METRICS_ENABLED=false
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - synapse-network
+
+  worker-extraction:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-extraction
+    restart: always
+    command: ["python", "-m", "src.worker", "--agent", "extraction_agent"]
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - METRICS_ENABLED=false
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - synapse-network
+
+  worker-grounding:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-grounding
+    restart: always
+    command: ["python", "-m", "src.worker", "--agent", "fact_checker_agent"]
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - METRICS_ENABLED=false
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - synapse-network
+
+  worker-synthesis:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-synthesis
+    restart: always
+    command: ["python", "-m", "src.worker", "--agent", "synthesis_agent"]
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - METRICS_ENABLED=false
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - synapse-network
+
+  worker-file-save:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-file-save
+    restart: always
+    command: ["python", "-m", "src.worker", "--agent", "file_save_agent"]
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - ALLOWED_ROOTS=/app/output,/app/temp
+      - METRICS_ENABLED=false
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./output:/app/output
+      - ./temp:/app/temp
+      - ./logs:/app/logs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - synapse-network
+
+  worker-logger:
+    build:
+      context: .
+      dockerfile: docker/agents.Dockerfile
+    container_name: sentinelarc-worker-logger
+    restart: always
+    command: ["python", "-m", "src.worker", "--agent", "logger_agent"]
+    environment:
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
+      - DATABASE_URL=sqlite:////app/data/sentinelarc.db
+      - METRICS_ENABLED=false
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - synapse-network
+
   synapse-streamlit:
     build:
       context: .

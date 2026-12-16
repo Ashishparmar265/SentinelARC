@@ -1,4 +1,4 @@
-"""Tests for B2: orchestrator startup recovery and stale workflow limit ignoring."""
+"""Tests for B2 + A1 Path A: startup stale workflow cleanup, resume on restart, and limit ignoring."""
 
 from datetime import datetime, timedelta, timezone
 from freezegun import freeze_time
@@ -8,14 +8,26 @@ from src.agents.async_orchestrator import AsyncOrchestratorAgent
 from src.database import SessionLocal, Workflow
 
 
-async def test_orchestrator_start_marks_orphaned_in_progress_workflows_failed(fake_bus, temp_db):
+async def test_orchestrator_start_fails_stale_orphans_and_resumes_fresh_workflows(fake_bus, temp_db):
+    now = datetime.now(timezone.utc)
     db = SessionLocal()
     db.add(Workflow(
-        task_id="orphan_1",
+        task_id="stale_orphan_1",
         user_id=9,
-        query="interrupted topic",
+        query="old interrupted topic",
         status="in_progress",
         stage="extraction",
+        created_at=now - timedelta(minutes=30),
+        updated_at=now - timedelta(minutes=30),
+    ))
+    db.add(Workflow(
+        task_id="fresh_active_1",
+        user_id=9,
+        query="resumable topic",
+        status="in_progress",
+        stage="extraction",
+        created_at=now - timedelta(minutes=1),
+        updated_at=now - timedelta(minutes=1),
     ))
     db.add(Workflow(
         task_id="done_1",
@@ -31,10 +43,13 @@ async def test_orchestrator_start_marks_orphaned_in_progress_workflows_failed(fa
     await orch.start()
     try:
         db = SessionLocal()
-        orphan = db.query(Workflow).filter_by(task_id="orphan_1").first()
+        stale = db.query(Workflow).filter_by(task_id="stale_orphan_1").first()
+        fresh = db.query(Workflow).filter_by(task_id="fresh_active_1").first()
         done = db.query(Workflow).filter_by(task_id="done_1").first()
-        assert orphan.status == "failed"
-        assert orphan.error == "Interrupted by server restart"
+        assert stale.status == "failed"
+        assert stale.error == "Interrupted by server restart"
+        assert fresh.status == "in_progress"
+        assert "fresh_active_1" in orch.active_workflows
         assert done.status == "completed"
         db.close()
     finally:

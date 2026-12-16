@@ -37,9 +37,43 @@ jobs:
       run: |
         pytest -q --cov=src --cov=async_main
 
+  integration-rabbitmq:
+    name: RabbitMQ Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      rabbitmq:
+        image: rabbitmq:3-management
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install Dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r docker/requirements-agents.txt
+        pip install -r requirements-dev.txt
+
+    - name: Run RabbitMQ Integration Tests
+      env:
+        RABBITMQ_URL: amqp://guest:guest@localhost:5672/
+      run: |
+        pytest -q -m integration tests/integration/test_rabbitmq_bus_integration.py
+
   deploy-to-oracle-cloud:
     name: Continuous Deployment to Oracle Cloud
-    needs: lint-and-test
+    needs: [lint-and-test, integration-rabbitmq]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     

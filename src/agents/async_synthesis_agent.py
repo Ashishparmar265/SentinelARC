@@ -47,7 +47,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
         api_key = os.getenv("GROQ_API_KEY")
         if not api_key:
             logger.warning(f"[{self.agent_id}] GROQ_API_KEY not found in environment!")
-        self.groq_client = AsyncGroq(api_key=api_key)
+        self.groq_client = AsyncGroq(api_key=api_key) if api_key else None
         self._init_synthesis_cache()
         
         logger.info(f"[{self.agent_id}] Async Synthesis Agent initialized with Groq & 5-Part Survey Taxonomy")
@@ -277,7 +277,13 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             used_fallback = False
 
             try:
-                response = await self.groq_client.chat.completions.create(
+                client = self.groq_client
+                if client is None:
+                    api_key = os.getenv("GROQ_API_KEY")
+                    if not api_key:
+                        raise RuntimeError("GROQ_API_KEY not configured")
+                    client = AsyncGroq(api_key=api_key)
+                response = await client.chat.completions.create(
                     model=groq_model,
                     messages=[
                         {"role": "system", "content": system_prompt},
@@ -290,7 +296,13 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             except Exception as llm_err:
                 logger.warning(f"[{self.agent_id}] Primary model '{groq_model}' failed: {llm_err}. Trying secondary model 'openai/gpt-oss-20b'...")
                 try:
-                    response = await self.groq_client.chat.completions.create(
+                    client = self.groq_client
+                    if client is None:
+                        api_key = os.getenv("GROQ_API_KEY")
+                        if not api_key:
+                            raise RuntimeError("GROQ_API_KEY not configured")
+                        client = AsyncGroq(api_key=api_key)
+                    response = await client.chat.completions.create(
                         model="openai/gpt-oss-20b",
                         messages=[
                             {"role": "system", "content": system_prompt},

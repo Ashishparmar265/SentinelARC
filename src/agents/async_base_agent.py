@@ -71,18 +71,18 @@ class AsyncBaseAgent(ABC):
     - Error handling and recovery
     """
     
-    def __init__(self, agent_id: str, message_bus: RabbitMQBus, mcp_servers: Dict[str, str]):
+    def __init__(self, agent_id: str, message_bus: RabbitMQBus, mcp_servers: Optional[Dict[str, str]] = None):
         """
         Initialize the async base agent.
         
         Args:
             agent_id: Unique identifier for this agent
             message_bus: RabbitMQ message bus for communication
-            mcp_servers: Dictionary mapping server names to URLs
+            mcp_servers: Optional dictionary mapping server names to URLs
         """
         self.agent_id = agent_id
         self.message_bus = message_bus
-        self.mcp_servers = mcp_servers
+        self.mcp_servers = mcp_servers or {}
         
         # HTTP session for MCP calls
         self.session: Optional[aiohttp.ClientSession] = None
@@ -108,7 +108,12 @@ class AsyncBaseAgent(ABC):
             # Subscribe to topics if agent supports it
             if hasattr(self, 'subscribed_topics'):
                 for topic in self.subscribed_topics:
-                    await self.message_bus.subscribe_topic(topic, self.handle_message)
+                    try:
+                        await self.message_bus.subscribe_topic(
+                            topic, self.handle_message, subscriber_id=self.agent_id
+                        )
+                    except TypeError:
+                        await self.message_bus.subscribe_topic(topic, self.handle_message)
             
             # Start agent main loop
             loop_task = asyncio.create_task(self._agent_loop())

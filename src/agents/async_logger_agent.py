@@ -34,6 +34,7 @@ class AsyncLoggerAgent(AsyncBaseAgent):
     def __init__(self, agent_id: str, message_bus, mcp_servers: Dict[str, str] = None):
         """Initialize the async logger agent."""
         super().__init__(agent_id, message_bus, mcp_servers or {})
+        self.subscribed_topics = ["logs"]
         
         self.orchestrator_id = "orchestrator"
         self.log_buffer = deque(maxlen=1000)  # Keep last 1000 log entries
