@@ -1,11 +1,17 @@
 # SentinelARC - Future Work & Technical Debt
 
-## High Priority To-Do
-- [x] **Concurrent Multi-Tenant Orchestrator Refactoring** (Completed)
-  - **Context:** The current `AsyncOrchestratorAgent` uses flat variables (e.g., `self.search_results`, `self.extracted_content`) to track workflow state. While Data output is fully isolated per-user via directory paths, two users triggering standard "Research" queries at the exact same microsecond could overwrite the Orchestrator's flat variables mid-execution.
-  - **Implemented Solution:** Refactored `async_orchestrator.py` globally to use a dictionary store tied to `task_id` (`self.active_workflows[task_id]`), isolated per concurrent request with automatic state resolution and cleanup.
-- [x] **Swarm Latency Optimization & Multi-Source Agent Delegation** (Completed)
-  - **Implemented Solution:** Concurrently gathers from OpenAlex, Semantic Scholar, arXiv, PubMed, and Crossref in `async_search_agent.py`. Integrated dynamic Citation Velocity and Outlier Analysis to replace naive `> 10` reset loops. Added batch extraction with native PDF stream parsing and CORE API open-access paywall bypass in `async_extraction_agent.py`. Automated fact-check claim extraction in `async_fact_checker_agent.py`. Added anchor-prioritized synthesis with inline citations in `async_synthesis_agent.py`. Delegated path formatting and native SQLite persistence to `async_file_save_agent.py`. Reduced end-to-end query latency to ~22–31s.
+## Completed Milestones
+- [x] **Concurrent Multi-Tenant Orchestrator & Persisted State**
+  - Replaced flat orchestrator instance attributes with task-scoped dictionaries (`active_workflows[task_id]`) backed by the SQLite `workflows` table, stage watchdog timeouts, stale-workflow recovery, and cooperative cancellation.
+- [x] **Multi-Source Scholarly Retrieval, Open-Access Extraction & Post-Synthesis Grounding**
+  - Concurrent search across OpenAlex, Semantic Scholar, arXiv, PubMed, and Crossref with Groq LLM query expansion, citation-velocity anchor detection, and LLM relevance filtering (`async_search_agent.py`).
+  - Open-access full-text discovery via Unpaywall and CORE, SSRF-guarded `httpx` + `trafilatura` HTML extraction, PDF stream parsing, and IMRAD segmentation (`async_extraction_agent.py`).
+  - Post-synthesis Report Grounding Check verifying cited sentences against cited source text via NLI (`async_fact_checker_agent.py`), paired with 5-part structured synthesis (`async_synthesis_agent.py`) and atomic file persistence with SHA-256 checksums (`async_file_save_agent.py`).
+- [x] **Distributed Workers via RabbitMQ (`aio-pika`)**
+  - Real `aio-pika` topic/direct exchange messaging (`src/message_bus/rabbitmq_bus.py`), dead-letter queue handling, and standalone per-agent worker processes (`python -m src.worker --agent <name>`).
 
 ## General Backlog
-- [ ] Integrate Phantom Process Supervisor (CRIU) for optimized socket container states.
+- [ ] **Production Monitoring & Alerting:** Configure Grafana alert rules for stuck workflows, Groq error rates, and RabbitMQ dead-letter queue depth; wire `src/quality.py` into scheduled report quality audits.
+- [ ] **Proxy-Side `HttpOnly` Auth Cookies:** Terminate session cookies at Caddy or an auth proxy rather than setting client-side cookies in Streamlit.
+- [ ] **Expanded Distributed Worker & Live E2E Tests:** Run `tests/integration/test_e2e_workflow.py` against a live multi-container RabbitMQ compose stack in CI.
+- [ ] **Experimental Prototype Work:** CRIU checkpoint/restore ideas live solely in [`phantom-supervisor/README.md`](phantom-supervisor/README.md) as unscheduled experimental future work.
