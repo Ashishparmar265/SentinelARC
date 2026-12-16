@@ -1,6 +1,10 @@
-# Phantom Supervisor Integration State
+# Phantom Supervisor Integration Notes (Experimental)
 
-This document outlines the architectural decisions, modifications, and the exact state of the Phantom Supervisor integration within the SentinelARC platform.
+> **Status: Experimental Prototype Only — Removed from Production (`A2`).**
+>
+> The CRIU runtime, `criu` packages, `privileged: true` compose setting, and `127.0.0.1:5673` proxy routing described in this historical note were removed from production `docker/agents.Dockerfile` and `docker-compose.optimized.yml` during the Credibility & Hygiene Cleanup (`A2`). See [`README.md`](README.md) for current prototype limitations.
+
+This document preserves the architectural notes and experiments for integrating the experimental Phantom Supervisor prototype.
 
 ## 1. The Core Objective
 To solve the "Cold Start" problem and significantly reduce the idle memory footprint of the SentinelARC multi-agent swarm without sacrificing the real-time responsiveness of the application. 
@@ -44,4 +48,4 @@ To achieve Alternative C, the following files and configurations were updated:
    * Updated the `pgrep` targeting to hunt for `python async_main.py` instead of the generic test script.
 
 ## 4. Current State
-The system is currently configured, compiling, and deploying. Once active, the `synapse-agents` container will gracefully freeze its internal processes to disk after 10 seconds of inactivity, maintaining a fake heartbeat illusion to the central RabbitMQ server until the next research request arrives.
+The production SentinelARC stack does **not** build, enable, or route traffic through Phantom Supervisor or CRIU. The source remains in `phantom-supervisor/` solely as an experimental C++/CRIU research prototype (with known limitations around PID 1 checkpointing, shared worker tracking, and privileged container requirements).
