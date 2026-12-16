@@ -20,7 +20,7 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 import requests
 
-from .async_base_agent import AsyncBaseAgent
+from .async_base_agent import AsyncBaseAgent, get_scholarly_user_agent
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..protocols.acp_schema import (
     ACPMessage,
@@ -625,7 +625,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         """Verify publication existence and metadata via Crossref API."""
         try:
             url = f"https://api.crossref.org/works/{doi}"
-            headers = {"User-Agent": "SentinelARC/2.0 Academic Verifier (mailto:sentinelarc@deepmind.edu)"}
+            headers = {"User-Agent": get_scholarly_user_agent()}
             resp = await asyncio.to_thread(requests.get, url, headers=headers, timeout=5)
             return resp.status_code == 200
         except Exception:

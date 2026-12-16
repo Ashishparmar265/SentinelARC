@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 
-from .async_base_agent import AsyncBaseAgent
+from .async_base_agent import AsyncBaseAgent, get_scholarly_user_agent
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..protocols.acp_schema import (
     ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload,
@@ -425,7 +425,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
         if min_year:
             params["filter"] = f"publication_year:>{min_year - 1}"
             
-        headers = {"User-Agent": "SentinelARC/2.0 (mailto:sentinelarc@deepmind.edu)"}
+        headers = {"User-Agent": get_scholarly_user_agent()}
 
         try:
             resp = await asyncio.to_thread(requests.get, url, params=params, headers=headers, timeout=4.0)
@@ -471,7 +471,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
         """Fetch top descendant works that cite the given OpenAlex ID to build 1-hop lineage."""
         url = "https://api.openalex.org/works"
         params = {"filter": f"cites:{openalex_id}", "sort": "cited_by_count:desc", "per_page": limit}
-        headers = {"User-Agent": "SentinelARC/2.0 (mailto:sentinelarc@deepmind.edu)"}
+        headers = {"User-Agent": get_scholarly_user_agent()}
         try:
             resp = await asyncio.to_thread(requests.get, url, params=params, headers=headers, timeout=4.0)
             if resp.status_code == 200:
@@ -623,7 +623,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
     async def _fetch_crossref_doi_async(self, doi: str) -> Optional[Dict[str, Any]]:
         """Directly resolve DOI via Crossref API."""
         url = f"https://api.crossref.org/works/{doi}"
-        headers = {"User-Agent": "SentinelARC/2.0 (mailto:sentinelarc@deepmind.edu)"}
+        headers = {"User-Agent": get_scholarly_user_agent()}
         try:
             resp = await asyncio.to_thread(requests.get, url, headers=headers, timeout=4.0)
             if resp.status_code == 200:

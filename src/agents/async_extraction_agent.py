@@ -21,7 +21,7 @@ import sqlite3
 from typing import Dict, List, Any, Optional, Tuple
 import requests
 
-from .async_base_agent import AsyncBaseAgent
+from .async_base_agent import AsyncBaseAgent, get_contact_email, get_scholarly_user_agent
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..web_fetch import fetch_readable_web_text
 from ..protocols.acp_schema import (
@@ -481,7 +481,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
 
     def _download_pdf_bytes_sync(self, pdf_url: str, max_bytes: int) -> Optional[bytes]:
         """Stream-download PDF bytes synchronously, aborting if size exceeds max_bytes."""
-        headers = {"User-Agent": "SentinelARC/2.0 Academic Extractor"}
+        headers = {"User-Agent": get_scholarly_user_agent()}
         with requests.get(pdf_url, headers=headers, timeout=12, stream=True) as resp:
             if resp.status_code != 200:
                 return None
@@ -544,11 +544,18 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         return None
 
     async def _fetch_unpaywall_open_access_pdf(self, doi: str) -> Optional[str]:
-        """Query Unpaywall API for legal open-access PDF links."""
+        """Query Unpaywall API for legal open-access PDF links when CONTACT_EMAIL is set."""
+        contact_email = get_contact_email()
+        if not contact_email:
+            logger.debug(
+                f"[{self.agent_id}] Skipping Unpaywall lookup for {doi}: CONTACT_EMAIL is unset."
+            )
+            return None
         try:
             url = f"https://api.unpaywall.org/v2/{doi}"
-            params = {"email": "sentinelarc@deepmind.edu"}
-            resp = await asyncio.to_thread(requests.get, url, params=params, timeout=5)
+            params = {"email": contact_email}
+            headers = {"User-Agent": get_scholarly_user_agent()}
+            resp = await asyncio.to_thread(requests.get, url, params=params, headers=headers, timeout=5)
             if resp.status_code == 200:
                 data = resp.json()
                 if data.get("is_oa"):
@@ -569,7 +576,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             query = f'doi:"{doi}"' if doi else title.replace('"', '').replace(":", " ")
             url = "https://api.core.ac.uk/v3/search/works"
             params = {"q": query[:120], "limit": 3}
-            headers = {"User-Agent": "SentinelARC/2.0 Research Extractor"}
+            headers = {"User-Agent": get_scholarly_user_agent()}
 
             resp = await asyncio.to_thread(requests.get, url, params=params, headers=headers, timeout=8)
             if resp.status_code == 200:

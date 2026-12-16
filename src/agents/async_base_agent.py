@@ -37,6 +37,21 @@ from ..protocols.acp_schema import ACPMessage, ACPMsgType
 
 logger = logging.getLogger(__name__)
 
+REPO_URL = "https://github.com/Ashishparmar265/SentinelARC"
+
+
+def get_contact_email() -> str:
+    """Return configured CONTACT_EMAIL for scholarly API polite pools, or empty string."""
+    return os.getenv("CONTACT_EMAIL", "").strip()
+
+
+def get_scholarly_user_agent() -> str:
+    """Return polite User-Agent with optional CONTACT_EMAIL."""
+    email = get_contact_email()
+    if email:
+        return f"SentinelARC/2.0 (+{REPO_URL}; mailto:{email})"
+    return f"SentinelARC/2.0 (+{REPO_URL})"
+
 # Prometheus metrics
 TASKS_PROCESSED = Counter(
     'synapse_agent_tasks_processed',

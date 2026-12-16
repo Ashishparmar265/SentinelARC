@@ -109,7 +109,7 @@ async def fetch_readable_web_text(
     max_bytes: int = MAX_WEB_FETCH_BYTES,
     timeout_seconds: float = WEB_FETCH_TIMEOUT_SECONDS,
     max_redirects: int = MAX_WEB_REDIRECTS,
-    user_agent: str = "SentinelARC/2.0 Academic Extractor",
+    user_agent: str = "SentinelARC/2.0 (+https://github.com/Ashishparmar265/SentinelARC)",
 ) -> Optional[str]:
     """
     Fetch an http(s) web page via httpx with SSRF validation on every hop,
