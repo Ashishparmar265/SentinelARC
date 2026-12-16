@@ -2,7 +2,7 @@
 """
 End-to-End Workflow Integration Tests
 
-Comprehensive integration testing for Project Synapse async implementation.
+Comprehensive integration testing for SentinelARC async implementation.
 Tests complete workflows from task injection to result validation.
 """
 

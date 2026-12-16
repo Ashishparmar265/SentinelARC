@@ -2,7 +2,7 @@
 """
 Real-time System Monitoring
 
-Continuously monitors Project Synapse system resources and performance
+Continuously monitors SentinelARC system resources and performance
 to identify patterns and optimization opportunities.
 """
 
@@ -17,7 +17,7 @@ import aiohttp
 
 class SystemMonitor:
     """
-    Continuous system monitoring for Project Synapse.
+    Continuous system monitoring for SentinelARC.
     
     Tracks:
     - Docker container resource usage
@@ -269,7 +269,7 @@ class SystemMonitor:
     def generate_monitoring_report(self, analysis: Dict) -> str:
         """Generate comprehensive monitoring report."""
         report = f"""
-# Project Synapse Monitoring Report
+# SentinelARC Monitoring Report
 Generated: {analysis.get('analysis_timestamp', 'Unknown')}
 
 ## Monitoring Summary
@@ -347,7 +347,7 @@ Generated: {analysis.get('analysis_timestamp', 'Unknown')}
 
 async def main():
     """Run system monitoring and generate report."""
-    print("🚀 Project Synapse System Monitoring")
+    print("🚀 SentinelARC System Monitoring")
     print("=" * 50)
     print("Phase 2: Performance Monitoring & Analysis")
     print("=" * 50)

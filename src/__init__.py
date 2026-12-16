@@ -1,1 +1,1 @@
-# Project Synapse Package
+# SentinelARC Package

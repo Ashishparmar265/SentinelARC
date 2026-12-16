@@ -4,18 +4,18 @@ metadata:
   name: rabbitmq-deployment
   namespace: default
   labels:
-    app: project-synapse
+    app: sentinelarc
     component: rabbitmq
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: project-synapse
+      app: sentinelarc
       component: rabbitmq
   template:
     metadata:
       labels:
-        app: project-synapse
+        app: sentinelarc
         component: rabbitmq
     spec:
       containers:
@@ -82,11 +82,11 @@ metadata:
   name: rabbitmq-service
   namespace: default
   labels:
-    app: project-synapse
+    app: sentinelarc
     component: rabbitmq
 spec:
   selector:
-    app: project-synapse
+    app: sentinelarc
     component: rabbitmq
   ports:
   - port: 5672

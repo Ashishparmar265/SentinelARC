@@ -2,7 +2,7 @@
 """
 System Health Check Script
 
-Validates that all Project Synapse services are running and healthy
+Validates that all SentinelARC services are running and healthy
 before executing end-to-end tests.
 """
 
@@ -17,7 +17,7 @@ import json
 
 class SystemHealthChecker:
     """
-    Comprehensive health check for Project Synapse deployment.
+    Comprehensive health check for SentinelARC deployment.
     
     Validates:
     - Docker containers are running
@@ -189,7 +189,7 @@ class SystemHealthChecker:
     
     async def run_comprehensive_health_check(self) -> Dict[str, any]:
         """Run all health checks and return comprehensive status."""
-        print("🏥 Starting Project Synapse Health Check")
+        print("🏥 Starting SentinelARC Health Check")
         print("=" * 50)
         
         health_report = {

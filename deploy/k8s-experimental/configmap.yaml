@@ -4,7 +4,7 @@ metadata:
   name: synapse-config
   namespace: default
   labels:
-    app: project-synapse
+    app: sentinelarc
     component: config
 data:
   # RabbitMQ non-secret configuration (credentials belong in Secret 'synapse-secrets')

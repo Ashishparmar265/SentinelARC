@@ -455,7 +455,7 @@
   "schemaVersion": 38,
   "style": "dark",
   "tags": [
-    "project-synapse",
+    "sentinelarc",
     "monitoring"
   ],
   "templating": {
@@ -467,7 +467,7 @@
   },
   "timepicker": {},
   "timezone": "",
-  "title": "Project Synapse Dashboard",
+  "title": "SentinelARC Dashboard",
   "uid": "synapse-main",
   "version": 1,
   "weekStart": ""

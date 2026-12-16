@@ -4,18 +4,18 @@ metadata:
   name: agents-deployment
   namespace: default
   labels:
-    app: project-synapse
+    app: sentinelarc
     component: agents
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: project-synapse
+      app: sentinelarc
       component: agents
   template:
     metadata:
       labels:
-        app: project-synapse
+        app: sentinelarc
         component: agents
       annotations:
         prometheus.io/scrape: "true"
@@ -24,7 +24,7 @@ spec:
     spec:
       containers:
       - name: agents
-        image: project-synapse:latest
+        image: sentinelarc-agents:latest
         imagePullPolicy: Always
         ports:
         - containerPort: 9090

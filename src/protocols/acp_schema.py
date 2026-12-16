@@ -2,7 +2,7 @@
 Agent Communication Protocol (ACP) Schema Definitions
 
 This module defines the Pydantic models for structured communication
-between agents in the Project Synapse system.
+between agents in the SentinelARC system.
 """
 
 from enum import Enum

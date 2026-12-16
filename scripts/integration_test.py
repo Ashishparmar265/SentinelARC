@@ -81,7 +81,7 @@ async def test_agent_container():
 
 async def main():
     """Run all integration tests."""
-    print("🚀 Starting Project Synapse Integration Tests")
+    print("🚀 Starting SentinelARC Integration Tests")
     print("=" * 60)
     
     start_time = time.time()

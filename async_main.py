@@ -31,7 +31,7 @@ from src.agents.async_file_save_agent import AsyncFileSaveAgent
 from src.agents.async_logger_agent import AsyncLoggerAgent
 
 # Initialize FastAPI
-app = FastAPI(title="Project Synapse API")
+app = FastAPI(title="SentinelARC API")
 
 # Global state for agents
 state = {
@@ -79,7 +79,7 @@ def validate_required_env() -> str:
     key = os.getenv("INTERNAL_API_KEY", "").strip()
     if not key:
         raise RuntimeError(
-            "INTERNAL_API_KEY environment variable must be set to start Synapse API."
+            "INTERNAL_API_KEY environment variable must be set to start SentinelARC API."
         )
     return key
 

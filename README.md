@@ -134,6 +134,19 @@ SentinelARC/
 * [Security Audit & Production Hardening Report](docs/SECURITY_AUDIT_AND_HARDENING.md): Pre-launch audit findings, fixes (S1–S7, L1–L15, B1–B3), verification results, deployment runbook, and lessons learned.
 * [Hardening Changelog](docs/HARDENING_CHANGELOG.md): Item-by-item list of changes, files touched, and covering tests.
 
+## Origins & Credits
+
+SentinelARC started from [Project Synapse](https://github.com/YanCotta/project-synapse) by **Yan Cotta** (MIT License), which established the original multi-agent FastAPI/RabbitMQ scaffold (`AsyncBaseAgent`, `ACPMessage`, and the initial agent topology).
+
+From that baseline, **Ashish Parmar** built SentinelARC with substantial additions and production hardening:
+
+- **Multi-source scholarly retrieval & ranking:** Concurrent adapters across OpenAlex, Semantic Scholar, arXiv, PubMed, and Crossref with Groq LLM query expansion, per-source hedging/timeouts, citation-velocity anchor detection, 1-hop citation graph expansion, and LLM relevance filtering.
+- **Open-access extraction pipeline:** Unpaywall and CORE OA discovery combined with SSRF-guarded `httpx` + `trafilatura` HTML extraction, PDF stream parsing, IMRAD segmentation, and benchmark extraction.
+- **Post-synthesis report grounding check & literature taxonomy:** 5-Part Literature Survey synthesis via Groq with automated technical comparison tables, inline clickable citations, and post-synthesis claim-vs-cited-source NLI grounding checks.
+- **Distributed workers & persistence:** Real `aio-pika` RabbitMQ topic/direct messaging with standalone per-agent workers (`python -m src.worker`), SQLite-backed search/document/grounding/synthesis TTL caches, and SQLite workflow/report state.
+- **Multi-tenant web app & reverse proxy:** Multi-user Streamlit dashboard with registration/login, passlib/bcrypt password hashing, account lockout, session tokens, live workflow stage tracking, General AI chat over Groq, atomic report writes with SHA-256 checksums, and Caddy HTTPS reverse proxy configuration.
+- **Orchestrator resilience & verification:** Stage watchdog timeouts, deterministic fallback report generation, workflow cancellation/pruning/startup recovery, API key auth + request validation, security/logic/integration test suites (`tests/`), and CI deployment workflow.
+
 ## License
 
 This project is licensed under the MIT License - see [LICENSE](LICENSE) for details.

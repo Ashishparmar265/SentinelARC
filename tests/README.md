@@ -1,6 +1,6 @@
 # Tests Package
 
-This directory contains comprehensive test suites for Project Synapse.
+This directory contains comprehensive test suites for SentinelARC.
 
 ## Structure
 
