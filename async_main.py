@@ -370,12 +370,24 @@ async def general_chat(
 
     messages = []
     for item in request.history:
-        role = item.get("type", "user")
-        if role == "report":
+        if not isinstance(item, dict):
             continue
-        if role == "assistant":
-            role = "assistant"
-        messages.append({"role": role, "content": item.get("content", "")})
+        raw_role = item.get("role")
+        raw_type = item.get("type")
+        if raw_role is not None and (not isinstance(raw_role, str) or raw_role.strip().lower() not in ("user", "assistant")):
+            continue
+        if raw_type is not None and (not isinstance(raw_type, str) or raw_type.strip().lower() not in ("user", "assistant")):
+            continue
+        role_val = raw_role if raw_role is not None else raw_type
+        if not isinstance(role_val, str):
+            continue
+        role = role_val.strip().lower()
+        if role not in ("user", "assistant"):
+            continue
+        content = item.get("content", "")
+        if not isinstance(content, str):
+            content = str(content)
+        messages.append({"role": role, "content": content})
 
     messages.append({"role": "user", "content": request.query})
 
