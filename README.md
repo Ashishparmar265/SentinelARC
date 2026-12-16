@@ -1,138 +1,150 @@
 # SentinelARC
 
-SentinelARC is a highly scalable, asynchronous multi-agent framework designed for automated academic research and synthesis. The system coordinates specialized AI agents to handle literature review, content extraction, and factual verification.
-
-To support high-density deployments, SentinelARC introduces a custom C++ runtime based on CRIU (Checkpoint/Restore In Userspace) that dynamically swaps idle agents to disk, significantly reducing memory footprint while maintaining low latency.
+SentinelARC is an asynchronous, distributed multi-agent framework for automated academic literature discovery, open-access full-text extraction, structured synthesis, and post-synthesis grounding verification. It coordinates specialized Python worker processes over RabbitMQ (`aio-pika`), persists workflow and report state in SQLite, uses Groq LLMs for query expansion, filtering, synthesis, and NLI checks, and serves results through a multi-tenant Streamlit web dashboard behind a FastAPI gateway.
 
 ## Key Features
 
-* **Multi-Source Scholarly Retrieval:** Concurrently queries 250M+ research papers across OpenAlex, Semantic Scholar, arXiv, and PubMed, with direct DOI routing via Crossref and HyDE semantic query expansion.
-* **Citation Velocity & Anchor Detection:** Dynamically detects seminal breakthrough papers using Citation Velocity ($\text{citations}/\Delta t$) and batch median outlier classification ($3\times \text{batch median}$), with 1-hop lineage expansion.
-* **Full-Text Paywall Bypass & IMRAD Parsing:** Automated dual-layer open-access discovery via Unpaywall (`api.unpaywall.org`) and CORE API (`api.core.ac.uk`), combined with PyPDF2 stream parsing, IMRAD structure segmentation, reference stripping, and regex numerical benchmark extraction.
-* **4-Layer Grounded Scientific Verification:** Frames fact-checking as formal Natural Language Inference (NLI: `ENTAILMENT`, `CONTRADICTION`, `NEUTRAL`) with quantitative benchmark anchoring, epistemic confidence weighting, and cross-document scientific consensus/debate detection.
-* **5-Part Literature Survey Taxonomy:** Synthesizes 2,000+ word academic reviews with an Executive Verification Banner, automated Comparative Technical Matrix (Markdown table), and clickable inline citations `[Paper Title](URL)`.
-* **Multi-Tier SQLite Caching:** Sub-millisecond memoization across search, document extraction, NLI verification, and report synthesis, dropping repeat query times to **$< 1\text{ second}$**.
-* **High-Density Agent Runtime (Phantom Supervisor):** Custom C++ CRIU runtime dynamically freezes idle Python agents to disk, reclaiming 200–500MB RAM per idle agent while a C++ AMQP proxy maintains persistent RabbitMQ heartbeats.
-* **Asynchronous Microservices & Streamlit UI:** Fully asynchronous Python backend using FastAPI, RabbitMQ, and Streamlit with zero-hang failure recovery.
+* **Multi-Source Scholarly Retrieval:** Concurrently queries OpenAlex, Semantic Scholar, arXiv, PubMed, and Crossref (DOI metadata resolution), enhanced with Groq **LLM query expansion** and TTL-backed SQLite search caching.
+* **Citation Velocity & LLM Relevance Filtering:** Detects high-velocity anchor papers (`>= 3x` batch citation-velocity median), expands 1-hop citation lineage via OpenAlex, and applies a Groq **LLM relevance filter** before sorting results by `(is_anchor, citation_velocity)`.
+* **Open-Access Full-Text Discovery & SSRF-Guarded Extraction:** Runs a multi-tier retrieval cascade across native `pypdf` parsing (20 MB streamed download cap), **open-access full-text discovery (Unpaywall / CORE)**, SSRF-guarded `httpx` + `trafilatura` HTML extraction (10s timeout, 5 MB cap, max 3 redirects, private/loopback/link-local IP blocking per hop), and abstract fallback, followed by IMRAD sectioning and numerical benchmark regex extraction.
+* **5-Part Literature Survey & Comparative Matrix:** Synthesizes sources via Groq into a structured 5-part survey with automated Markdown comparison tables and inline clickable citations (`[Paper Title](URL)`), with deterministic fallback report generation when LLM endpoints fail.
+* **Post-Synthesis Report Grounding Check:** Evaluates the synthesized report sentence-by-sentence (`search -> extraction -> synthesis -> grounding_check -> save`), counts uncited assertions as `unsupported`, evaluates cited `[Title](URL)` claims strictly against their cited source via Groq NLI (`ENTAILMENT`, `NEUTRAL`, `CONTRADICTION`), and inserts a transparent summary banner (`Unverified` with `confidence=None` when nothing could be checked).
+* **Real Distributed RabbitMQ Bus & Worker Processes:** Uses `aio-pika` topic and direct exchanges (`sentinelarc.topic.*`, `sentinelarc.direct`), durable per-agent queues, manual ACKs, QoS prefetch, reconnect backoff, and dead-letter queues (`sentinelarc.dlx` / `sentinelarc.dlq`), running seven standalone worker processes (`python -m src.worker --agent <name>`) with SQLite-backed orchestrator state.
+* **Multi-Tenant Streamlit UI & General AI Chat:** Provides user registration and login (`passlib`/`bcrypt`), per-username lockout, session cookies, live stage stepper, atomic report writes with SHA-256 verification badges, Markdown/HTML/PDF export, and streaming General AI chat routed via Groq.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    %% Styles
-    classDef frontend fill:#2b303a,color:#fff,stroke:#d64933,stroke-width:2px;
-    classDef backend fill:#4281a4,color:#fff,stroke:#fff,stroke-width:2px;
-    classDef broker fill:#f59e0b,color:#fff,stroke:#d97706,stroke-width:2px;
-    classDef cpp fill:#ef4444,color:#fff,stroke:#b91c1c,stroke-width:2px;
-    classDef python fill:#6366f1,color:#fff,stroke:#4f46e5,stroke-width:2px;
-    classDef storage fill:#64748b,color:#fff,stroke:#475569,stroke-width:2px;
+    classDef proxy fill:#0f766e,color:#fff,stroke:#115e59,stroke-width:2px;
+    classDef ui fill:#2b303a,color:#fff,stroke:#d64933,stroke-width:2px;
+    classDef api fill:#4281a4,color:#fff,stroke:#1e3a8a,stroke-width:2px;
+    classDef broker fill:#f59e0b,color:#fff,stroke:#b45309,stroke-width:2px;
+    classDef worker fill:#4f46e5,color:#fff,stroke:#312e81,stroke-width:2px;
+    classDef storage fill:#64748b,color:#fff,stroke:#334155,stroke-width:2px;
 
-    UI["SentinelARC Dashboard (Streamlit)"]:::frontend
-    FAST["FastAPI MCP Server"]:::backend
-    DB[("State Database")]:::storage
-    RMQ[("RabbitMQ Message Bus")]:::broker
+    CADDY["Caddy Reverse Proxy (80/443)"]:::proxy
+    UI["Streamlit Dashboard (streamlit_app.py)"]:::ui
+    API["FastAPI Gateway (async_main.py :8000)"]:::api
+    RMQ[("RabbitMQ Broker (aio-pika Direct/Topic/DLQ)")]:::broker
+    DB[("SQLite State & Caches (data/sentinelarc.db)")]:::storage
+    FS["Atomic Report Files (output/reports/)"]:::storage
 
-    UI -->|"HTTP / REST"| FAST
-    FAST -->|"Reads/Writes"| DB
-    FAST -->|"In-Memory Invocation\n(start_research)"| ORC
+    CADDY -->|"HTTPS"| UI
+    UI -->|"X-Internal-Key HTTP/REST"| API
+    UI -->|"Auth, Sessions, History & Stepper"| DB
+    UI -->|"Read Export Artifacts"| FS
+    API -->|"Workflow Dispatch & Registration"| DB
+    API <-->|"ACP Messages (start_research)"| RMQ
 
-    subgraph Phantom_Supervisor["Phantom Supervisor Runtime (C++)"]
-        PROXY["C++ AMQP Interceptor (Fake Heartbeats)"]:::cpp
-        CRIU["CRIU Lifecycle Manager"]:::cpp
+    subgraph Workers["Standalone Worker Processes (python -m src.worker --agent ...)"]
+        ORC["Orchestrator"]:::worker
+        SA["Search Agent"]:::worker
+        EX["Extraction Agent"]:::worker
+        SYN["Synthesis Agent"]:::worker
+        GC["Grounding Check Agent"]:::worker
+        FSA["File Save Agent"]:::worker
+        LOG["Logger Agent"]:::worker
     end
 
-    subgraph AI_Swarm["Async AI Swarm (Hub-and-Spoke Architecture)"]
-        ORC["Orchestrator Agent (Central Hub)"]:::python
-        SA["Search Authority"]:::python
-        EX["Extraction Node"]:::python
-        FC["Fact-Checker Agent"]:::python
-        SYN["Synthesis Engine"]:::python
-        FS["File Save Agent"]:::python
-        LOG["Logger Agent"]:::python
-        
-        %% Hub-and-Spoke Delegations and Data Submissions
-        ORC <-->|"1. Delegate Search / Submit Results"| SA
-        ORC <-->|"2. Assign Extraction / Submit Content"| EX
-        ORC <-->|"3. Assign Fact-Check / Submit Claims"| FC
-        
-        %% Fallback: Invalid facts route back to Search Authority (bypassing Extraction)
-        FC -.->|"Low Confidence (<0.70)\nInvalid Facts (Retry)"| SA
-        
-        ORC <-->|"4. Assign Synthesis / Submit Report"| SYN
-        ORC -->|"5. Persist Final Report"| FS
-        
-        SA -.->|"Telemetry"| LOG
-        EX -.->|"Telemetry"| LOG
-        FC -.->|"Telemetry"| LOG
-        SYN -.->|"Telemetry"| LOG
-        FS -.->|"Telemetry"| LOG
-    end
+    RMQ <-->|"Stage 1: search"| SA
+    RMQ <-->|"Stage 2: extraction"| EX
+    RMQ <-->|"Stage 3: synthesis"| SYN
+    RMQ <-->|"Stage 4: grounding_check"| GC
+    RMQ <-->|"Stage 5: save"| FSA
+    RMQ <-->|"Workflow Coordination"| ORC
+    RMQ -->|"logs Topic"| LOG
 
-    RMQ <--> PROXY
-    PROXY <--> ORC
-    
-    PROXY -.->|"1. Idle Timeout? Trigger Freeze"| CRIU
-    PROXY -.->|"2. Inject Heartbeats while Asleep"| RMQ
-    CRIU -.->|"3. Freeze/Thaw Memory to Disk"| AI_Swarm
+    ORC <-->|"Persist Stage & Payloads"| DB
+    SA & EX & SYN & GC <-->|"TTL Caches"| DB
+    FSA -->|"Atomic Write + SHA-256"| FS
+    FSA -->|"Register Report Row"| DB
 ```
 
 ## Getting Started
 
 ### Prerequisites
-* Docker and Docker Compose
-* Git
-* Python 3.10+ (for local scripts)
+* Docker and Docker Compose (recommended for the full RabbitMQ + multi-worker stack)
+* Python 3.11+ (for local development and running the test suite)
 
-### Running Locally
+### Quickstart (Docker Compose)
+
+1. **Clone the repository and configure environment variables:**
+   ```bash
+   git clone https://github.com/Ashishparmar265/SentinelARC.git
+   cd SentinelARC
+   cp .env.example .env
+   ```
+   Edit `.env` and set required secrets (`INTERNAL_API_KEY`, `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `RABBITMQ_URL`, `GROQ_API_KEY`, `GF_SECURITY_ADMIN_USER`, `GF_SECURITY_ADMIN_PASSWORD`). Optionally set `CONTACT_EMAIL` to enable Unpaywall open-access lookups and polite-pool User-Agent identification.
+
+2. **Start the local development stack (exposes `http://localhost:8501` and `:8000` directly):**
+   ```bash
+   docker compose up -d --build
+   ```
+   Or start the hardened production stack (TLS reverse proxy via Caddy on `80/443`, internal services closed to the host, Prometheus/Grafana monitoring):
+   ```bash
+   docker compose -f docker-compose.optimized.yml up -d --build
+   ```
+   For live source edits during development without rebuilding images:
+   ```bash
+   docker compose -f docker-compose.optimized.yml -f docker-compose.dev.yml up -d --build
+   ```
+
+### Local Python Setup & Tests
 
 ```bash
-# Clone the repository
-git clone https://github.com/Ashishparmar265/SentinelARC.git
-cd SentinelARC
-
-# Deploy full stack with Docker Compose (Agents, MCP, RabbitMQ, Streamlit, Prometheus, Grafana)
-docker-compose -f docker-compose.optimized.yml up --build -d
-
-# Access Streamlit Dashboard at http://localhost:8501
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+pytest -q
 ```
+
+Unit tests run completely offline (sockets disabled and HTTP/LLM responses mocked in `tests/conftest.py`). RabbitMQ integration tests require a running RabbitMQ broker and are marked `@pytest.mark.integration`.
 
 ## Project Structure
 
 ```text
 SentinelARC/
-├── phantom-supervisor/      # C++ Interceptor & CRIU Lifecycle Manager
-├── src/                     # Core Python backend and API servers
-│   ├── agents/              # Specialized async AI workers (Search, Extract, Fact-Check, Synthesis, FileSave)
-│   ├── mcp_servers/         # FastAPI MCP servers (Primary Tooling :8001, Filesystem :8002)
-│   ├── message_bus/         # Async AMQP message bus (RabbitMQ)
-│   ├── protocols/           # ACP schemas and MCP tool specifications
-│   └── database.py          # State, authentication, and SQLite cache management
-├── docs/                    # Comprehensive system documentation & interview prep
-├── streamlit_app.py         # Responsive Streamlit web dashboard
-├── async_main.py            # FastAPI gateway and swarm orchestration runtime
-└── docker-compose.optimized.yml # Production multi-container infrastructure
+├── async_main.py                # FastAPI gateway (/health, /research, /general_chat)
+├── streamlit_app.py             # Multi-tenant Streamlit UI & report viewer
+├── docker-compose.yml           # Local multi-container stack (RabbitMQ, 7 workers, API, UI)
+├── docker-compose.optimized.yml # Production stack behind Caddy with Prometheus & Grafana
+├── docker-compose.dev.yml       # Optional compose override mounting local source files
+├── pyproject.toml               # Ruff linter configuration
+├── docker/                      # Service Dockerfiles and source-of-truth requirements-*.txt
+├── src/
+│   ├── agents/                  # Orchestrator, Search, Extraction, Synthesis, Grounding, FileSave, Logger
+│   ├── message_bus/             # aio-pika RabbitMQ bus (topic, direct, DLQ, reconnect backoff)
+│   ├── protocols/               # Pydantic ACP message schemas
+│   ├── auth_utils.py            # Account registration, lockout, and credential verification
+│   ├── database.py              # SQLAlchemy models, migrations, and WAL/TTL helpers
+│   ├── fallback.py              # Deterministic fallback report generator
+│   ├── quality.py               # Report structure & grounding summary validator
+│   ├── session_utils.py         # Timed/hashed session token helpers
+│   ├── web_fetch.py             # SSRF-guarded httpx + trafilatura HTML extractor
+│   └── worker.py                # Standalone agent worker CLI (`python -m src.worker`)
+├── deploy/k8s-experimental/     # Unmaintained experimental Kubernetes draft manifests
+├── phantom-supervisor/          # Experimental C++ CRIU/AMQP prototype (not wired into production)
+├── docs/                        # Architecture, security audit, API, ACP, and contributor docs
+└── tests/                       # Offline unit/regression tests and opt-in integration suites
 ```
+
+## Known Limitations
+
+* **Non-`HttpOnly` Session Cookie:** Streamlit cannot emit `HttpOnly` cookies from Python, so `sentinelarc_session` uses a client-side cookie (`Secure`, `SameSite=Strict`, TTL-scoped); an XSS bug would be able to read it.
+* **Per-Username Login Lockout:** Failed login lockouts track usernames rather than client IP subsets cleanly across anonymous callers, enabling targeted lockout of a known username.
+* **Single-Node SQLite State:** Workflow checkpoints and TTL caches share a SQLite file (`WAL` mode), making single-VM multi-worker deployments simple but unsuitable for multi-host horizontal scaling without moving to Postgres/MySQL.
+* **API Key Dependencies:** General AI chat and LLM query expansion/filtering/synthesis/NLI require `GROQ_API_KEY`; Unpaywall OA discovery requires `CONTACT_EMAIL` to be configured (skipped cleanly if unset).
+* **Live Docker Stack Verification:** In environments without a running Docker daemon, container runtime startup and RabbitMQ integration containers cannot be executed locally and must be validated in CI or on the target host.
 
 ## Documentation
 
-* [System Optimizations & Interview Study Guide](docs/OPTIMIZATIONS_AND_INTERVIEW_PREP.md): Deep-dive engineering breakdown of latency reductions, multi-source ingestion, citation velocity, 4-layer verification, and system design Q&A.
-* [100 Technical Interview Questions](docs/INTERVIEW_QUESTIONS.md): 100 comprehensive technical and system design interview questions with detailed, authentic answers.
-* [System Architecture](docs/ARCHITECTURE.md): Detailed infrastructure topology, swarm pipelines, multi-layer caching, and CRIU integration.
-* [System Flow & Lifecycle](docs/architecture_flow.md): Step-by-step trace of research queries through the hub-and-spoke swarm.
-* [Line-by-Line Code Explanation](docs/line_by_line_explanation.md): Granular code breakdown of orchestrator state, search velocity, batch extraction, and atomic writes.
-* [Agent Communication Protocol (ACP) Spec](docs/ACP_SPEC.md): Full protocol specification, Pydantic schemas, and AMQP exchange topologies.
-* [Model Context Protocol (MCP) In-Depth](docs/MCP_IN_DEPTH.md): SSE progress notifications, MCP Roots security model, and tool endpoints.
-* [Filesystem Protocol, Storage Resilience & Dashboard UI Enhancements](docs/FILESYSTEM_STORAGE_AND_UI_ENHANCEMENTS.md): Full technical breakdown of the expanded MCP filesystem suite, atomic file swapping, SHA-256 provenance, and metadata sidecars.
-* [API & Protocols Reference](docs/API_REFERENCE.md): REST endpoints, Agent Communication Protocol (ACP) schemas, and SQLite database tables.
-* [Problem Resolution Log](docs/problem_resolution_log.md): 21 documented production bugs, edge-cases, and their engineering resolutions.
-* [User Guide](docs/USER_GUIDE.md): Complete guide to using the Streamlit dashboard, research modes, and report exports.
-* [Environment Variables](docs/ENVIRONMENT_VARIABLES.md): Comprehensive listing of all core, MCP, and external API variables.
-* [Production Deployment](docs/PRODUCTION_DEPLOYMENT.md): Kubernetes manifests, Docker Compose sizing, and monitoring topology.
-* [Contributing Guide](docs/CONTRIBUTING.md): Local environment setup, coding standards, and testing procedures.
-* [Phantom Supervisor Integration](Phantom_Supervisor_Integration.md): Technical breakdown of the AMQP heartbeat proxy and CRIU memory freezing.
-* [System Validation Report](SYSTEM_VALIDATION_REPORT.md): Load testing and QA validation results.
-* [Security Audit & Production Hardening Report](docs/SECURITY_AUDIT_AND_HARDENING.md): Pre-launch audit findings, fixes (S1–S7, L1–L15, B1–B3), verification results, deployment runbook, and lessons learned.
-* [Hardening Changelog](docs/HARDENING_CHANGELOG.md): Item-by-item list of changes, files touched, and covering tests.
+* [System Architecture](docs/ARCHITECTURE.md) & [Pipeline Lifecycle Flow](docs/architecture_flow.md)
+* [API & Database Reference](docs/API_REFERENCE.md) & [ACP Protocol Specification](docs/ACP_SPEC.md)
+* [Environment Variables](docs/ENVIRONMENT_VARIABLES.md) & [Production Deployment](docs/PRODUCTION_DEPLOYMENT.md)
+* [User Guide](docs/USER_GUIDE.md) & [Contributing Guide](docs/CONTRIBUTING.md)
+* [Security Audit & Hardening Report](docs/SECURITY_AUDIT_AND_HARDENING.md) & [Hardening Changelog](docs/HARDENING_CHANGELOG.md)
+* [Experimental Phantom Supervisor Prototype](phantom-supervisor/README.md) & [Experimental K8s Manifests](deploy/k8s-experimental/README.md)
 
 ## Origins & Credits
 
