@@ -1,10 +1,10 @@
 # Phantom Process Supervisor
 
-> **High-density, sub-millisecond serverless runtime for AI environments.**
+> **Status: Experimental prototype — not wired into SentinelARC production.**
+>
+> This folder contains a standalone proof-of-concept for freezing idle Python processes with CRIU while holding AMQP sockets open in a C++ TCP proxy. It is **not** compiled into the production SentinelARC container images or enabled in production Docker Compose.
 
-The Phantom Process Supervisor is a custom backend infrastructure designed to solve the **Cold Start** problem in serverless functions. By leveraging CRIU (Checkpoint/Restore In Userspace), it "freezes" idle AI agents to disk instead of terminating them, and seamlessly restores them upon the next incoming request.
-
-**SentinelARC Integration**: This version of Phantom Supervisor has been specifically adapted for **AMQP (RabbitMQ) architectures**.
+The Phantom Process Supervisor is an experimental prototype exploring **Cold Start** mitigation via CRIU (Checkpoint/Restore In Userspace): freezing idle worker processes to disk instead of terminating them, and restoring them on incoming traffic.
 
 ## 🚀 Key Results
 - **10x Memory Density**: Run 10x more agents on the same hardware by evicting idle processes from RAM.
@@ -48,8 +48,16 @@ sequenceDiagram
 3. **Heartbeat Injection**: While the agent is frozen, the C++ Proxy continuously injects fake AMQP heartbeats to RabbitMQ so RabbitMQ does not drop the connection.
 4. **Instantly Restore**: When RabbitMQ pushes a new task to the socket, the Proxy holds the payload, resurrects the agent with `criu restore`, and immediately pipes the data to the thawed agent!
 
+## ⚠️ Known Limitations & Future Work
+
+- **Not wired into production:** CRIU requires `privileged: true` / kernel namespace & `ptrace` capabilities, disabled ASLR (`setarch -R`), and careful socket/PID management that are out of scope for the production SentinelARC stack.
+- **PID 1 / foreground process issue:** `lifecycle_manager.sh` invokes `criu dump` on a target matched via `pgrep -f` and `criu restore -d` in the background; inside a standard container where the agent or shell is PID 1, dumping kills PID 1 and terminates the container.
+- **Shared global proxy state:** The prototype stores `agent_running`, `last_active_time`, and `active_connections` as global `std::atomic` state across connections rather than tracking per-worker state cleanly (fixed from earlier unsynchronized globals, and `proxy_running` was replaced with per-connection atomic state).
+- **External `system()` calls:** `interceptor.cpp` shells out to `./lifecycle_manager.sh` via `system()`; return codes are now checked before flipping `agent_running`, though a real supervisor should use `fork`/`exec` or CRIU's RPC/C API directly.
+- **Future work:** Proper PID-namespace isolation (non-PID-1 supervisor), per-worker process table, and live integration tests in a privileged CRIU-capable runner.
+
 ## 📂 Documentation
 Deep architectural explanations and code overviews can be found in our [`docs/`](./docs) folder:
 - [Detailed Project Documentation](./docs/Project_Documentation.md)
 - [Code Explanation](./docs/Code_Explanation.md)
-- [Phantom Supervisor Integration](../../Phantom_Supervisor_Integration.md)
+- [Phantom Supervisor Integration](./Phantom_Supervisor_Integration.md)

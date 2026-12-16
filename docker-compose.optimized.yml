@@ -22,12 +22,9 @@ services:
       context: .
       dockerfile: docker/agents.Dockerfile
     container_name: synapse-agents
-    # Required by Phantom Supervisor (CRIU) wired in docker/agents.Dockerfile (/app/interceptor + lifecycle_manager.sh)
-    # to checkpoint/restore the Python agent process via kernel namespaces and ptrace into /snapshots.
-    privileged: true
     restart: always
     environment:
-      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@127.0.0.1:5673/
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
       - ALLOWED_ROOTS=/app/output,/app/temp
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
@@ -42,7 +39,6 @@ services:
       - ./output:/app/output
       - ./temp:/app/temp
       - ./logs:/app/logs
-      - ./experimental_snapshots:/snapshots
     depends_on:
       rabbitmq:
         condition: service_healthy

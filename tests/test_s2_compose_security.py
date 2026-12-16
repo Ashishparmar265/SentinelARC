@@ -26,3 +26,17 @@ def test_prometheus_admin_api_disabled():
     data = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
     prom_cmd = data["services"]["prometheus"].get("command", [])
     assert not any("--web.enable-admin-api" in str(arg) for arg in prom_cmd)
+
+
+def test_no_privileged_or_phantom_supervisor_in_production_compose_or_dockerfile():
+    root = Path(__file__).resolve().parent.parent
+    compose_text = (root / "docker-compose.optimized.yml").read_text(encoding="utf-8")
+    data = yaml.safe_load(compose_text)
+    for name, svc in data["services"].items():
+        assert svc.get("privileged") is not True, f"Service {name} must not run privileged"
+    assert "5673" not in compose_text
+    assert "experimental_snapshots" not in compose_text
+
+    dockerfile_text = (root / "docker" / "agents.Dockerfile").read_text(encoding="utf-8")
+    for forbidden in ("criu", "zstd", "/app/interceptor", "lifecycle_manager.sh"):
+        assert forbidden not in dockerfile_text

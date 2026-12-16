@@ -41,12 +41,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
     xdg-utils \
     curl \
-    criu \
-    build-essential \
     iproute2 \
     iptables \
     netcat-openbsd \
-    libbsd-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Node.js 22 (for npx and Playwright)
@@ -71,20 +68,9 @@ COPY src/ ./src/
 COPY async_main.py .
 
 # Create directories for volumes
-RUN mkdir -p /app/data /app/output /app/temp /app/logs /snapshots
+RUN mkdir -p /app/data /app/output /app/temp /app/logs
 
-# Install phantom supervisor interceptor
-COPY phantom-supervisor/interceptor.cpp /app/
-COPY phantom-supervisor/lifecycle_manager.sh /app/
-RUN g++ -O3 -std=c++11 -pthread /app/interceptor.cpp -o /app/interceptor \
-    && chmod +x /app/lifecycle_manager.sh
-
-# Expose port (optional, but good practice)
+# Expose FastAPI gateway port
 EXPOSE 8000
-EXPOSE 9000
 
-# Install zstd
-RUN apt-get update && apt-get install -y zstd && rm -rf /var/lib/apt/lists/*
-
-# Run the interceptor proxy in background, then start the agents
-CMD ["sh", "-c", "/app/interceptor & sleep 2 && python async_main.py"]
+CMD ["python", "async_main.py"]

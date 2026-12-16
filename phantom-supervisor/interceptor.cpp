@@ -21,14 +21,15 @@ const int TARGET_PORT = 5672; // Real RabbitMQ port
 const string TARGET_HOST = "rabbitmq";
 const int IDLE_TIMEOUT_SEC = 10; 
 
+// Per-connection proxy lifetime flags are passed to each forwarding thread, while shared
+// agent lifecycle/idle state uses std::atomic across monitor and proxy threads.
 atomic<time_t> last_active_time(time(nullptr));
 atomic<int> active_connections(0);
-atomic<bool> agent_running(true); 
-atomic<bool> proxy_running(true);
+atomic<bool> agent_running(true);
 
-void forward_data_agent_to_rmq(int agent_fd, int rmq_fd) {
+void forward_data_agent_to_rmq(int agent_fd, int rmq_fd, atomic<bool>* conn_running) {
     char buffer[16384];
-    while (proxy_running) {
+    while (*conn_running) {
         ssize_t bytes_read = recv(agent_fd, buffer, sizeof(buffer), 0);
         if (bytes_read <= 0) break;
         
@@ -45,9 +46,9 @@ void forward_data_agent_to_rmq(int agent_fd, int rmq_fd) {
     shutdown(rmq_fd, SHUT_RDWR);
 }
 
-void forward_data_rmq_to_agent(int rmq_fd, int agent_fd) {
+void forward_data_rmq_to_agent(int rmq_fd, int agent_fd, atomic<bool>* conn_running) {
     char buffer[16384];
-    while (proxy_running) {
+    while (*conn_running) {
         ssize_t bytes_read = recv(rmq_fd, buffer, sizeof(buffer), 0);
         if (bytes_read <= 0) break;
         
@@ -59,8 +60,11 @@ void forward_data_rmq_to_agent(int rmq_fd, int agent_fd) {
             if (!agent_running) {
                 cout << "[Interceptor] Task received from RabbitMQ! Waking up agent..." << endl;
                 int ret = system("./lifecycle_manager.sh awake");
-                (void)ret;
-                agent_running = true;
+                if (ret == 0) {
+                    agent_running = true;
+                } else {
+                    cerr << "[Interceptor] Error: './lifecycle_manager.sh awake' failed with exit code " << ret << endl;
+                }
             }
         }
         
@@ -75,12 +79,12 @@ void forward_data_rmq_to_agent(int rmq_fd, int agent_fd) {
     shutdown(rmq_fd, SHUT_RDWR);
 }
 
-void heartbeat_injector(int rmq_fd) {
+void heartbeat_injector(int rmq_fd, atomic<bool>* conn_running) {
     // Standard AMQP 0-9-1 heartbeat frame
     const char heartbeat_frame[] = {0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, (char)0xCE};
-    while (proxy_running) {
+    while (*conn_running) {
         this_thread::sleep_for(chrono::seconds(5));
-        if (!agent_running) {
+        if (*conn_running && !agent_running) {
             // Inject fake heartbeat to RabbitMQ to keep connection alive
             send(rmq_fd, heartbeat_frame, 8, 0);
         }
@@ -125,15 +129,16 @@ void handle_agent_connection(int agent_fd) {
 
     cout << "[Interceptor] Proxying AMQP connection between Agent and RabbitMQ..." << endl;
 
-    thread t1(forward_data_agent_to_rmq, agent_fd, rmq_fd);
-    thread t2(forward_data_rmq_to_agent, rmq_fd, agent_fd);
-    thread t3(heartbeat_injector, rmq_fd);
+    atomic<bool> conn_running(true);
+    thread t1(forward_data_agent_to_rmq, agent_fd, rmq_fd, &conn_running);
+    thread t2(forward_data_rmq_to_agent, rmq_fd, agent_fd, &conn_running);
+    thread t3(heartbeat_injector, rmq_fd, &conn_running);
 
     t1.join();
     t2.join();
     
-    proxy_running = false; // kill heartbeat thread
-    t3.detach();
+    conn_running = false; // stop heartbeat thread for this connection
+    t3.join();
 
     close(agent_fd);
     close(rmq_fd);
@@ -149,8 +154,11 @@ void auto_suspend_monitor() {
             if (current - last_active_time >= IDLE_TIMEOUT_SEC) {
                 cout << "[Interceptor] Idle timeout reached (" << IDLE_TIMEOUT_SEC << "s). Suspending agent..." << endl;
                 int ret = system("./lifecycle_manager.sh suspend");
-                (void)ret;
-                agent_running = false;
+                if (ret == 0) {
+                    agent_running = false;
+                } else {
+                    cerr << "[Interceptor] Error: './lifecycle_manager.sh suspend' failed with exit code " << ret << endl;
+                }
             }
         }
     }
@@ -185,7 +193,6 @@ int main() {
         int agent_fd = accept(server_fd, (struct sockaddr*)&client_addr, &client_len);
         
         if (agent_fd >= 0) {
-            proxy_running = true;
             thread t(handle_agent_connection, agent_fd);
             t.detach();
         }
