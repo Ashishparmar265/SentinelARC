@@ -1,21 +1,37 @@
+# Core agent swarm, FastAPI gateway, and distributed worker dependencies
 pydantic>=2.0.0
-pydantic-settings
+pydantic-settings>=2.0.0
 typing-extensions>=4.0.0
+
+# Async web framework and server
 fastapi>=0.100.1
-uvicorn[standard]
-aio-pika
+uvicorn[standard]>=0.23.0
+
+# Real RabbitMQ broker client
+aio-pika>=9.0.0
+
+# Async HTTP client & HTML/web readable extraction
 aiohttp>=3.9.1
 aiofiles>=23.2.0
-sse-starlette>=1.6.5
-prometheus-client>=0.19.0
-prometheus-fastapi-instrumentator>=6.1.0
-python-dotenv==1.0.0
-requests>=2.31.0
-orjson>=3.9.10
-PyPDF2==3.0.1
-bcrypt==4.1.2
-passlib[bcrypt]
-groq>=0.9.0
-markdown-it-py>=3.0.0
 httpx>=0.27.0
 trafilatura>=2.0.0
+requests>=2.31.0
+
+# Server-Sent Events & serialization
+sse-starlette>=1.6.5
+orjson>=3.9.10
+
+# Prometheus monitoring
+prometheus-client>=0.19.0
+prometheus-fastapi-instrumentator>=6.1.0
+
+# Environment & LLM client
+python-dotenv>=1.0.0
+groq>=0.9.0
+
+# Database, authentication, documents & formatting
+sqlalchemy>=2.0.0
+passlib[bcrypt]>=1.7.4
+bcrypt==4.1.2
+PyPDF2==3.0.1
+markdown-it-py>=3.0.0

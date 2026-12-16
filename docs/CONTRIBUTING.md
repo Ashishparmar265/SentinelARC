@@ -1,15 +1,14 @@
 # Contributing to SentinelARC
 
-> **Developer Guidelines**: Setting up a development environment, coding conventions, testing procedures, and submission guidelines for SentinelARC.
+> **Developer Guidelines**: Local environment setup, running the distributed stack, coding conventions, and test verification.
 
 ---
 
 ## 1. Local Development Setup
 
 ### Prerequisites
-- Python 3.10+ (Python 3.11 recommended)
-- Docker and Docker Compose
-- RabbitMQ 3.x (running locally or via container)
+- Python 3.11+
+- Docker and Docker Compose (for running RabbitMQ, Monitoring, or containerized workers)
 
 ### Step-by-Step Environment Setup
 
@@ -19,53 +18,63 @@
    cd SentinelARC
    ```
 
-2. **Create a Python virtual environment:**
+2. **Create and activate a Python virtual environment:**
    ```bash
-   python -m venv .venv
+   python3 -m venv .venv
    source .venv/bin/activate  # On Windows: .venv\Scripts\activate
    ```
 
 3. **Install dependencies:**
-   Dependencies are partitioned by service layer:
+   `docker/requirements-*.txt` is the source of truth; root `requirements.txt` includes both runtime files, and `requirements-dev.txt` installs test and lint tooling:
    ```bash
-   # For core agent swarm and API development:
-   pip install -r requirements-agents.txt
+   # Install combined runtime dependencies (agents + Streamlit UI):
+   pip install -r requirements.txt
 
-   # For Streamlit dashboard development:
-   pip install -r requirements-streamlit.txt
+   # Or install per-service subsets directly:
+   pip install -r docker/requirements-agents.txt
+   pip install -r docker/requirements-streamlit.txt
 
-   # For MCP server development:
-   pip install -r requirements-mcp.txt
+   # Install test, lint, and security tooling:
+   pip install -r requirements-dev.txt
    ```
 
-4. **Environment Variables:**
-   Copy the example `.env` file and configure your API keys:
+4. **Configure environment variables:**
+   Copy `.env.example` to `.env` and populate at least `INTERNAL_API_KEY`, `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `RABBITMQ_URL`, and `GROQ_API_KEY` (optionally set `CONTACT_EMAIL` for Unpaywall/polite scholarly pools):
    ```bash
    cp .env.example .env
-   # Add your GROQ_API_KEY for accelerated LLM execution
    ```
 
 ---
 
 ## 2. Running SentinelARC During Development
 
-### Method A: Docker Compose Live-Reload (Recommended)
-`docker-compose.optimized.yml` mounts `./src` and `streamlit_app.py` directly as volumes. Edits to python files take effect immediately:
+### Method A: Development Docker Compose (Bind-Mounted Source)
+`docker-compose.dev.yml` layers source bind mounts (`./src`, `./async_main.py`, `./streamlit_app.py`) on top of the production stack for live code edits:
 ```bash
-docker-compose -f docker-compose.optimized.yml up -d
+docker compose -f docker-compose.optimized.yml -f docker-compose.dev.yml up -d --build
 ```
 
-### Method B: Hybrid Local Process Execution
-To run and debug agents in an IDE debugger (VS Code, PyCharm):
-1. **Start backing services** (RabbitMQ and MCP servers via Docker):
+For production-like immutable container builds (without source bind mounts):
+```bash
+docker compose -f docker-compose.optimized.yml up -d --build
+```
+
+### Method B: Local Multi-Process Execution (IDE / Debugger)
+1. **Start RabbitMQ** (via Docker):
    ```bash
-   docker-compose -f docker-compose.optimized.yml up -d rabbitmq primary-tooling-server filesystem-server
+   docker compose -f docker-compose.optimized.yml up -d rabbitmq
    ```
-2. **Start the FastAPI Backend and Agent Swarm:**
+2. **Start the FastAPI API gateway** (`RABBITMQ_URL` pointed at `localhost:5672`):
    ```bash
    python async_main.py
    ```
-3. **Start the Streamlit UI (in a separate terminal):**
+3. **Start the standalone agent workers** (or set `ENABLE_IN_PROCESS_AGENTS=true` for single-process local runs):
+   ```bash
+   for agent in orchestrator search_agent extraction_agent fact_checker_agent synthesis_agent file_save_agent logger_agent; do
+     python -m src.worker --agent "$agent" &
+   done
+   ```
+4. **Start the Streamlit UI (in a separate terminal):**
    ```bash
    streamlit run streamlit_app.py
    ```
@@ -74,30 +83,29 @@ To run and debug agents in an IDE debugger (VS Code, PyCharm):
 
 ## 3. Testing & Verification
 
-SentinelARC includes comprehensive automated test suites:
+Unit tests run completely offline (outbound sockets are blocked and LLMs/HTTP APIs are mocked in `tests/conftest.py`):
 
-### Running Workflow Integration Tests
-Validates the end-to-end research flow, RabbitMQ message passing, 4-layer fact-checking, and report persistence:
 ```bash
-python workflow_test.py
-```
+# Run full unit/regression test suite:
+pytest -q
 
-### Running Unit & Agent Tests
-```bash
-pytest tests/
-```
+# Run strict ResourceWarning check:
+pytest -q -W error::ResourceWarning
 
-### Running Simple Connectivity Test
-```bash
-python test_system_simple.py
+# Run coverage report matching CI:
+pytest -q --cov=src --cov=async_main --cov-report=term-missing
+
+# Lint and security static analysis:
+ruff check .
+bandit -r src -ll
 ```
 
 ---
 
 ## 4. Coding Standards & Architectural Conventions
 
-1. **Strict Asynchrony**: All I/O operations (RabbitMQ publishing, HTTP calls, SQLite WAL queries, PDF parsing) must use `async`/`await`. Never use synchronous blocking calls (e.g., `requests.get` or `time.sleep`) inside agent event handlers.
-2. **Stateless Multi-Tenancy**: Agents must never store active research state in flat class instance variables. All state must be scoped to `task_id` inside dictionaries.
-3. **Type Safety with Pydantic**: All ACP messages and MCP tool arguments must use strict Pydantic models defined in `src/protocols/`.
-4. **POSIX Atomic Writes**: All file operations that write artifacts to disk must write to a temporary file in the target directory first, flush kernel buffers with `os.fsync()`, and perform an atomic `os.replace()`.
-5. **Logging**: Use Python's built-in `logging` module (`logger.info`, `logger.warning`, `logger.error`). Do not leave raw `print()` statements in production agent code.
+1. **Strict Asynchrony**: I/O inside agent handlers and web fetches must use `async`/`await` (e.g., `httpx`, `aio_pika`, `AsyncGroq`) or run blocking parsers (`pypdf`, `trafilatura`) via `asyncio.to_thread`.
+2. **Task-Scoped State & Persistence**: Active workflows must never live solely in flat class attributes; persist state via SQLite (`Workflow` in `src/database.py`) keyed by `task_id` so workers remain isolated and restartable.
+3. **Strict Resource Hygiene**: Wrap all raw `sqlite3.connect(...)` calls in `contextlib.closing(...)`, and apply SSRF checks (`src/web_fetch.validate_public_url`) to any external URL fetches.
+4. **POSIX Atomic Writes**: Artifact writes (`src/agents/async_file_save_agent.py`) write to a temp file in the target directory, `fsync()`, compute a real SHA-256 checksum, and atomically swap via `os.replace()`.
+5. **Logging**: Use Python's `logging` module (`logger.info`, `logger.warning`, `logger.error`) rather than bare `print()` calls in production agent code.
