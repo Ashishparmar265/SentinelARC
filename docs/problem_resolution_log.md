@@ -1,6 +1,6 @@
 # SentinelARC Problem Resolution Log
 
-> **Production Engineering History**: This document tracks the critical bugs, architectural bottlenecks, and production edge-cases encountered and resolved throughout the engineering of SentinelARC. It details the root causes and rigorous solutions implemented across networking, security, data pipelines, LLM inference, and multi-tenant state isolation.
+> **Historical Engineering Log**: This document archives bugs investigated and resolved during initial development (some entries predate the removal of MCP servers, Ollama, Playwright, and `PyPDF2` in `cleanup/credibility-and-hygiene`; see [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`SECURITY_AUDIT_AND_HARDENING.md`](SECURITY_AUDIT_AND_HARDENING.md) for the current production system).
 
 ---
 

@@ -30,8 +30,8 @@ SentinelARC was working and deployed at `sentinel-arc.duckdns.org`, but nobody h
 | ID | Finding | Evidence | Impact |
 |---|---|---|---|
 | S1 | The production SQLite database was committed to git, and every deploy overwrote it | `output/sentinelarc.db` was tracked despite `.gitignore` and held 7 bcrypt password hashes and 7 session tokens that never expired. `deploy.yml` ran `git reset --hard` over the bind-mounted `./output`. | Anyone who could read the repo could log in as those users with `?session=<token>`. Each deploy rolled production data back to the committed snapshot. |
-| S2 | Internal service ports were published | The live check showed **8000** (agents API) and **8501** (Streamlit over plain HTTP) open to the internet. Compose also published 8001, 8002, 5672, 15672, 9090 and 3000, which only the cloud firewall was blocking. | Caddy's HTTPS could be bypassed, so passwords could travel in plain text. The filesystem server (8002) can read and delete the database if the firewall rule ever changes. |
-| S3 | The agents API had no authentication | `/research` took `user_id` from the request body, and `/general_chat` accepted any Ollama model name. | Anyone could start research as any user, inject reports into their history, use up the Groq quota, or max out the CPU. |
+| S2 | Internal service ports were published | The live check showed **8000** (agents API) and **8501** (Streamlit over plain HTTP) open to the internet. Compose also published historical MCP ports (8001, 8002, later removed in C1), 5672, 15672, 9090 and 3000, which only the cloud firewall was blocking. | Caddy's HTTPS could be bypassed, so passwords could travel in plain text, and internal management/metrics ports were overly exposed. |
+| S3 | The agents API had no authentication | `/research` took `user_id` from the request body, and `/general_chat` accepted any model name without an allowlist (historically Ollama; switched to Groq in A4). | Anyone could start research as any user, inject reports into their history, or exhaust LLM quota / CPU. |
 | S4 | Session token in the URL, with no expiry | `st.query_params["session"]` | Tokens leaked through browser history, the `Referer` header and screenshots. |
 | S5 | No limits on login or registration attempts and no password policy | Login and register forms | Passwords could be brute-forced and accounts created in bulk. The fallback when passlib was missing stored a `mock_` hash. |
 | S6 | Default credentials committed | `synapse123` for RabbitMQ and Grafana in compose files, k8s manifests and code | Anyone with a reachable port could log in with known credentials. |
@@ -52,7 +52,7 @@ SentinelARC was working and deployed at `sentinel-arc.duckdns.org`, but nobody h
 | L9 | The search retry overwrote round-one results | Good papers from the first search were thrown away. |
 | L10 | Report file names only had second precision | Two reports from one user in the same second overwrote each other. |
 | L11 | Backfill labelled unknown reports with the current query | Reports were listed under the wrong query. |
-| L12 | Synchronous Groq calls and PyPDF2 parsing ran inside the shared event loop, and PDF downloads had no size limit | One slow call froze all 7 agents, and a huge PDF could exhaust memory. |
+| L12 | Synchronous Groq calls and PDF parsing ran inside the shared event loop, and PDF downloads had no size limit | One slow call froze the worker event loop, and a huge PDF could exhaust memory. *(PDF parsing later migrated from `PyPDF2` to `pypdf` in P4.)* |
 | L13 | The HTML export didn't escape the query or the content | Markup in the query or paper text ran when the exported file was opened. |
 | L14 | Only completed workflows were ever removed from memory | Memory grew without limit as failed workflows piled up. |
 | L15 | No per-user or global load limits | A traffic spike could exhaust the Groq quota and the CPU. |
@@ -79,9 +79,9 @@ B2 and B3 were first shown by separate review tests that failed against the agen
 - **New modules:** `src/auth_utils.py` (lockout, validation, client IP), `src/fallback.py` (fallback reports) and `src/quality.py` (a pure report-quality validator that can also be used as a production check).
 
 ### Testing and CI
-- `requirements-dev.txt` and `pytest.ini`. `tests/conftest.py` provides a temporary database for each test, a `FakeMessageBus` that replaces RabbitMQ, mocked Groq and HTTP calls, and a block on all outbound network access.
-- 117 tests: one regression test for each S, L and B item, plus orchestrator tests that inject a failure or timeout at every stage, isolation tests between users, path-traversal tests for the filesystem server, and tests of the quality validator.
-- In CI, the `lint-and-test` job runs flake8 and then `pytest --cov`, and the deploy job only runs if it passes.
+- `requirements-dev.txt` and `pytest.ini`. `tests/conftest.py` provides a temporary database for each test, a `FakeMessageBus` replacing the AMQP broker (`MockConnection` stub in the pre-cleanup codebase; real `aio-pika` RabbitMQ in A1), mocked Groq and HTTP calls, and a block on all outbound network access.
+- 117 initial hardening tests (expanded to 173+ offline unit tests + RabbitMQ integration tests after the credibility & hygiene cleanup), covering S, L, B, C, A, X, and P items plus orchestrator failure/timeout injection, multi-tenant isolation, path safety, and quality validation.
+- In CI, `lint-and-test` originally ran flake8 and pytest; updated in P3/A1 to run `ruff check .`, `bandit -r src -ll`, `pytest -q --cov=src --cov=async_main --cov-fail-under=75`, and a separate `integration-rabbitmq` job with a RabbitMQ service container.
 - The live-stack test (`tests/integration/test_e2e_workflow.py`) is marked `integration` and skipped by default.
 
 ### New environment variables
@@ -105,9 +105,9 @@ B2 and B3 were first shown by separate review tests that failed against the agen
 - **Account lockout is per username:** Repeated failed login attempts lock out the targeted username for 15 minutes regardless of client IP, allowing a targeted denial-of-service against a known username.
 
 - **Cookie mechanism:** cookies are read with `st.context.cookies` and set by a small JavaScript component. That means the cookie isn't `HttpOnly`, which Streamlit can't set itself, so an XSS bug could still steal it. It is `Secure` and `SameSite=Strict`, and expires.
-- **`privileged: true` stays on `synapse-agents`**, because the Phantom Supervisor (CRIU) checkpointing needs it. This is documented in the compose file.
+- *(Updated in A2)* **`privileged: true` and CRIU removed from production:** During the initial audit, `privileged: true` stayed on `synapse-agents` for the experimental CRIU supervisor (`MockConnection`/stubbed MCP era). As part of **A2**, CRIU/Phantom Supervisor was removed from production Dockerfiles/Compose (`phantom-supervisor/` retained only as an unmaintained experimental prototype).
 - **Lockout is per username:** anyone can lock out a specific user by repeatedly entering wrong passwords for 15 minutes. That was accepted as a trade-off for launch.
-- **Stage timeouts** (search 30 s, extraction 90 s, fact-check 90 s, synthesis 120 s, save 30 s) are starting values. Adjust them using real latencies from the logs.
+- **Stage timeouts** (search 30 s, extraction 90 s, synthesis 120 s, grounding check 90 s, save 30 s) are starting values. Adjust them using real latencies from the logs.
 - **Compose uses `${VAR}` without `:?`**, so the config validates without a `.env` file. The API still refuses to start if `INTERNAL_API_KEY` or `RABBITMQ_URL` is missing.
 
 ## 7. Deployment runbook
@@ -134,11 +134,8 @@ The order matters. Pushing to `main` deploys automatically, and the agents conta
 ## 8. Remaining work (backlog)
 
 - **Production monitoring (Phase 3 of the plan):** Grafana alerts for stuck workflows, error rate, Groq failures and RabbitMQ queue depth. Use `src/quality.py` as a scheduled check on newly generated reports.
-- A full Docker stack test in CI by running the `integration` marker on a schedule.
 - Move to `HttpOnly` cookies through a proxy-side auth layer.
-- Replace the deprecated `@app.on_event` with FastAPI lifespan handlers, and PyPDF2 with `pypdf`.
-- Raise test coverage for `async_base_agent.py` (25%), `rabbitmq_bus.py` (23%), `async_logger_agent.py` (16%) and `fastapi_primary_server.py` (22%).
-- Workflow state still lives in the agent process's memory, so a restart fails in-flight research cleanly but can't resume it. Resuming would need checkpointing each stage's data.
+- Expand live end-to-end Docker stack test execution in CI (`tests/integration/test_e2e_workflow.py`).
 
 ## 9. Lessons learned
 
@@ -148,3 +145,29 @@ The order matters. Pushing to `main` deploys automatically, and the agents conta
 4. **When state is persisted, plan for restarts.** Saving workflow state fixed the UI, but created rows that a restart leaves stuck. Any persisted `in_progress` state needs cleanup at startup.
 5. **Defaults can hide failures.** A missing confidence value defaulting to 0.85 turned "nothing verified" into "verified".
 6. **Review AI-written changes with your own tests.** The agent's 108 tests all passed, yet separate review tests still found 3 blockers.
+
+## 10. Credibility & hygiene cleanup
+
+Following the initial audit, a dedicated cleanup (`cleanup/credibility-and-hygiene`) eliminated mock/stub components that previously masqueraded as production features (including the `MockConnection` AMQP stub and placeholder MCP servers), wired real distributed workers, and tightened security and documentation honesty:
+
+- **Correctness (`C1–C5`):**
+  - **C1:** Removed mock MCP primary-tooling and filesystem servers (`src/mcp_servers/`), `mcp_schemas.py`, and their Compose/K8s/Docker assets; replaced `browse_and_extract` with SSRF-guarded `httpx` + `trafilatura` extraction (`src/web_fetch.py`), direct `ALLOWED_ROOTS` validation in `AsyncFileSaveAgent`, and a one-time DB migration (`c1_purge_mock_document_cache_v1`) purging placeholder `"This is extracted content from..."` cache rows.
+  - **C2:** Fixed `streamlit_app.py` (`format_checksum_badge`) so the SHA-256 badge renders only when a real checksum digest exists.
+  - **C3:** Replaced circular pre-synthesis fact-checking with a post-synthesis **Report Grounding Check** (`search -> extraction -> synthesis -> grounding_check -> save`), evaluating cited sentences strictly against their cited source text via Groq NLI (`ENTAILMENT` / `NEUTRAL` / `CONTRADICTION`), counting uncited sentences as `unsupported`, removing unfounded consensus/retry claims, and setting confidence to `None` when nothing could be checked.
+  - **C4:** Renamed misleading terms across code, UI, and docs (`HyDE` -> **LLM query expansion**, `Cross-encoder reranking` -> **LLM relevance filter** sorted by `(is_anchor, citation_velocity)`, `Paywall bypass` -> **open-access full-text discovery (Unpaywall / CORE)**).
+  - **C5:** Replaced hardcoded deepmind email with `CONTACT_EMAIL` and repo-derived `User-Agent`, skipping Unpaywall cleanly when `CONTACT_EMAIL` is unset.
+- **Architecture Honesty (`A1–A5`):**
+  - **A1:** Implemented real `aio-pika` RabbitMQ messaging (`sentinelarc.direct`, `sentinelarc.topic.*`, `sentinelarc.dlx` / `sentinelarc.dlq`, manual ACKs, QoS prefetch, reconnect backoff), persisted orchestrator workflow state in SQLite, added `python -m src.worker --agent <name>`, added per-agent Compose worker services, and added a RabbitMQ CI integration job.
+  - **A2:** Removed CRIU/Phantom Supervisor binaries and `privileged: true` from production Dockerfiles/Compose; hardened `phantom-supervisor/` (`std::atomic`, checked `system()` exit codes) and marked it clearly as an experimental prototype.
+  - **A3:** Removed Node 22, Playwright, Chromium, `pika`, `mcp`, `langchain-mcp-adapters`, and `langchain-openai` from images/requirements.
+  - **A4:** Routed General AI chat through Groq (`ALLOWED_CHAT_MODELS` allowlist) with explicit UI/API error handling and removed the `ollama` binary/package.
+  - **A5:** Moved unmaintained draft Kubernetes manifests from `k8s/` to `deploy/k8s-experimental/` with an explicit `README.md`.
+- **Security Leftovers (`X1–X4`):**
+  - **X1:** Deleted dead SSE/MCP client code (removing both `eval` calls) from `src/agents/async_base_agent.py`.
+  - **X2:** Restricted `/general_chat` history items strictly to `"user"` and `"assistant"` roles (dropping `"system"`, `"report"`, and unknown roles).
+  - **X3:** Wrapped every `sqlite3.connect` call in `src/` with `contextlib.closing` and verified clean execution under `pytest -q -W error::ResourceWarning`.
+  - **X4:** Added explicit `Known limitations` covering non-`HttpOnly` Streamlit cookies and per-username lockout.
+- **Repo Hygiene (`H1–H5`), Packaging/CI (`P1–P4`), & Docs (`D1–D2`):**
+  - **H1–H5:** Removed dead scratch scripts/files, moved personal interview notes to gitignored `private-notes/`, wrote a clean Python `.gitignore`, renamed leftover Project Synapse references in SentinelARC runtime/scripts/manifests while preserving `LICENSE` (`Copyright (c) 2025 Yan Cotta`) and adding `Origins & Credits`, and updated `TODO.md`.
+  - **P1–P4:** Unified root `requirements.txt` around `docker/requirements-*.txt` (`defusedxml`, `groq`, `trafilatura`, `pypdf`, `bcrypt==4.1.2`), added `src/` to `docker/streamlit.Dockerfile` and split source bind mounts into `docker-compose.dev.yml`, enforced `ruff check .`, `bandit -r src -ll`, and `--cov-fail-under=75` in CI, migrated `@app.on_event("startup")` to FastAPI `lifespan`, and migrated `PyPDF2` to `pypdf`.
+  - **D1–D2:** Rewrote `README.md` and synchronized `docs/` (`ARCHITECTURE.md`, `architecture_flow.md`, `API_REFERENCE.md`, `ACP_SPEC.md`, `ENVIRONMENT_VARIABLES.md`, `USER_GUIDE.md`, `PRODUCTION_DEPLOYMENT.md`, `CONTRIBUTING.md`, `SECURITY_AUDIT_AND_HARDENING.md`, `HARDENING_CHANGELOG.md`) while deleting obsolete `MCP_IN_DEPTH.md` and `line_by_line_explanation.md`.

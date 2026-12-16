@@ -1,5 +1,7 @@
 # SentinelARC: Production-Grade Engineering Blueprint & Audit
 
+> **Historical Archive Note:** Written on Nov 16, 2026 prior to the `hardening/security-logic-tests` and `cleanup/credibility-and-hygiene` branches. Many items identified in the table below (API key auth, cookie sessions, lockout/rate limits, real RabbitMQ workers, persisted workflow state in `data/sentinelarc.db`, post-synthesis grounding checks) have since been implemented; see [`SECURITY_AUDIT_AND_HARDENING.md`](SECURITY_AUDIT_AND_HARDENING.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md) for current state.
+
 This blueprint provides an exhaustive architectural audit and production-readiness roadmap across the 14 core capabilities required for SentinelARC to transition from an advanced prototype to an enterprise-grade academic research platform.
 
 ---

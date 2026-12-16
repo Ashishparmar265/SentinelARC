@@ -1,13 +1,13 @@
 # SentinelARC Hardening Changelog
 
-Branch: `hardening/security-logic-tests`
+> **Historical Context Note:** Parts 0–4 below record the initial `hardening/security-logic-tests` branch against the pre-cleanup codebase, where `RabbitMQBus` still contained a `MockConnection` in-memory stub and placeholder MCP servers (`primary-tooling-server`, `filesystem-server`) still existed. Part 5 (`Credibility & hygiene cleanup`) removed those fake/stub components and replaced them with real `aio-pika` RabbitMQ messaging, standalone worker processes, and SSRF-guarded extraction.
 
 ---
 
 ## Part 0 — Test Infrastructure
 
 ### T0. Dev dependencies, test fixtures, and integration test quarantine
-- **What changed:** Added `requirements-dev.txt` (`pytest`, `pytest-asyncio`, `respx`, `responses`, `freezegun`, `pytest-cov`, `httpx`) and `pytest.ini` (`asyncio_mode = auto`, skipping `@pytest.mark.integration` by default). Created `tests/conftest.py` providing per-test isolated temporary SQLite databases via `DATABASE_URL` (`temp_db`), `FakeMessageBus` replacing RabbitMQ, `mock_groq` (mocking sync `Groq` and `AsyncGroq`), `mock_http` (mocking OpenAlex, Semantic Scholar, arXiv, PubMed, Crossref, Unpaywall, CORE, and PDF URLs), and an autouse external-socket network blocker (`block_external_network`). Quarantined `tests/integration/test_e2e_workflow.py` with `@pytest.mark.integration` (plus safe `docker` import guard and `src.*` import fix) and updated `tests/test_filesystem_and_file_save.py` to use isolated temp paths/DBs.
+- **What changed:** Added `requirements-dev.txt` and `pytest.ini` (`asyncio_mode = auto`, skipping `@pytest.mark.integration` by default). Created `tests/conftest.py` providing per-test isolated temporary SQLite databases via `DATABASE_URL` (`temp_db`), `FakeMessageBus` replacing the pre-cleanup `MockConnection` stub (and later the real `aio-pika` RabbitMQ bus in A1), `mock_groq` (mocking sync `Groq` and `AsyncGroq`), `mock_http` (mocking scholarly APIs and PDF URLs), and an autouse external-socket network blocker (`block_external_network`). Quarantined `tests/integration/test_e2e_workflow.py` with `@pytest.mark.integration`.
 - **Files touched:** `requirements-dev.txt`, `pytest.ini`, `tests/conftest.py`, `tests/integration/test_e2e_workflow.py`, `tests/test_filesystem_and_file_save.py`, `tests/test_fixtures_smoke.py`.
 - **Tests:** `tests/test_fixtures_smoke.py`, `tests/test_filesystem_and_file_save.py`.
 
@@ -21,7 +21,7 @@ Branch: `hardening/security-logic-tests`
 - **Tests:** `tests/test_s1_database_path.py`, `tests/test_filesystem_and_file_save.py::test_file_save_agent_components`.
 
 ### S2. Internal ports closed and Prometheus admin API removed
-- **What changed:** Removed public `ports:` bindings from `rabbitmq`, `primary-tooling-server`, `filesystem-server`, `synapse-agents`, `synapse-streamlit`, `prometheus`, and `grafana` in `docker-compose.optimized.yml` so only `caddy` exposes ports 80 and 443. Removed `--web.enable-admin-api` from the `prometheus` command. Kept `privileged: true` on `synapse-agents` with an explicit comment documenting its requirement for CRIU/Phantom Supervisor (`docker/agents.Dockerfile` `/app/interceptor` on `127.0.0.1:5673`, `lifecycle_manager.sh`, and `./experimental_snapshots:/snapshots`).
+- **What changed:** Removed public `ports:` bindings from `rabbitmq`, historical MCP services (`primary-tooling-server`, `filesystem-server`, later deleted in C1), `synapse-agents`, `synapse-streamlit`, `prometheus`, and `grafana` in `docker-compose.optimized.yml` so only `caddy` exposes ports 80 and 443. Removed `--web.enable-admin-api` from the `prometheus` command. *(At that stage `privileged: true` stayed on `synapse-agents` for the experimental CRIU supervisor, which was removed from production in A2.)*
 - **Files touched:** `docker-compose.optimized.yml`.
 - **Tests:** `tests/test_s2_compose_security.py`.
 
@@ -155,6 +155,59 @@ Branch: `hardening/security-logic-tests`
 - **Tests:** `tests/test_b2_orphaned_workflows.py`.
 
 ### B3. Ignore late results for workflows no longer in progress (commit `578c3d8`)
-- **What changed:** `_get_workflow(..., require_in_progress=True)` is used by `_handle_search_results`, `_handle_extracted_batch`, `_handle_fact_check_results`, `_assign_synthesis_task` and `_handle_synthesis_report`, so results for `timed_out`, `failed` or `cancelled` workflows no longer move the pipeline forward and produce a duplicate report.
+- **What changed:** `_get_workflow(..., require_in_progress=True)` is used by stage completion handlers so results for `timed_out`, `failed` or `cancelled` workflows no longer move the pipeline forward and produce a duplicate report.
+- **Files touched:** `src/agents/async_orchestrator.py`.
+- **Tests:** `tests/test_b3_late_results.py`.
+
+---
+
+## Part 5 — Credibility & hygiene cleanup
+
+Branch: `cleanup/credibility-and-hygiene`
+
+### C1. Remove mock MCP servers and replace with SSRF-guarded extraction + direct atomic save
+- **What changed:** Replaced `browse_and_extract` with SSRF-guarded `httpx` + `trafilatura` extraction (`src/web_fetch.py`), switched `AsyncFileSaveAgent` to direct `ALLOWED_ROOTS` atomic writes, added DB migration `c1_purge_mock_document_cache_v1` removing placeholder cache rows, and deleted `src/mcp_servers/*`, `mcp_schemas.py`, and MCP Docker/K8s definitions.
+- **Tests:** `tests/test_c1_extraction_ssrf.py`, `tests/test_p3_filesystem_security.py`, `tests/test_filesystem_and_file_save.py`.
+
+### C2. Honest SHA-256 verification badge
+- **What changed:** Added `format_checksum_badge()` in `streamlit_app.py` so no SHA-256 badge renders when `checksum` is `None`.
+- **Tests:** `tests/test_c2_checksum_badge.py`.
+
+### C3. Post-synthesis Report Grounding Check
+- **What changed:** Moved `fact_checker_agent` after `synthesis` (`search -> extraction -> synthesis -> grounding_check -> save`), checked cited sentences against cited source text via NLI (`ENTAILMENT` / `NEUTRAL` / `CONTRADICTION`), counted uncited sentences as `unsupported`, removed circular self-extraction and unfounded consensus/retry claims, and set confidence to `None` when nothing could be checked.
+- **Tests:** `tests/test_c3_grounding_check.py`, `tests/test_p3_orchestrator_state_machine.py`, `tests/test_l4_ui_stepper.py`, `tests/test_l6_no_default_confidence.py`.
+
+### C4. Honest feature naming
+- **What changed:** Renamed HyDE -> LLM query expansion (`_expand_query_with_llm`, unused keywords removed), Cross-encoder reranking -> LLM relevance filter (documented sort by `(is_anchor, citation_velocity)`), Paywall bypass -> open-access full-text discovery (Unpaywall / CORE).
+- **Tests:** `tests/test_c4_honest_naming.py`.
+
+### C5. Configurable `CONTACT_EMAIL` and repository User-Agent
+- **What changed:** Replaced hardcoded deepmind email across `src/` with `get_contact_email()` and `get_scholarly_user_agent()`, skipping Unpaywall cleanly when `CONTACT_EMAIL` is unset.
+- **Tests:** `tests/test_c5_contact_email.py`.
+
+### A1. Real `aio-pika` RabbitMQ bus, standalone workers, persisted orchestrator state, and CI integration
+- **What changed:** Rewrote `src/message_bus/rabbitmq_bus.py` with `aio-pika` topic/direct/DLQ exchanges, manual ACKs, QoS prefetch, and backoff reconnect; added `src/worker.py`; persisted orchestrator workflow state in SQLite; added worker services to Compose and `integration-rabbitmq` to CI.
+- **Tests:** `tests/test_a1_rabbitmq_and_workers.py`, `tests/integration/test_rabbitmq_bus_integration.py`.
+
+### A2–A5. Runtime cleanup & honesty
+- **A2:** Removed CRIU/Phantom Supervisor from production image/compose; fixed `std::atomic` / `system()` checks and documented limitations in `phantom-supervisor/`.
+- **A3:** Removed Node 22, Playwright, Chromium, `pika`, `mcp`, `langchain-mcp-adapters`, and `langchain-openai` (`tests/test_a3_image_bloat.py`).
+- **A4:** Removed Ollama binary/package and routed `/general_chat` via Groq `ALLOWED_CHAT_MODELS` with explicit UI/API error handling (`tests/test_a4_general_chat_groq.py`).
+- **A5:** Moved unmaintained draft Kubernetes manifests to `deploy/k8s-experimental/` with an explicit `README.md`.
+
+### X1–X4. Security leftovers
+- **X1:** Deleted dead SSE/MCP client code (removing both `eval` calls) from `src/agents/async_base_agent.py` (`tests/test_x1_no_eval_or_dead_mcp.py`).
+- **X2:** Restricted `/general_chat` history strictly to `user` and `assistant` roles (`tests/test_x2_chat_history_roles.py`).
+- **X3:** Wrapped all `sqlite3.connect` calls in `src/` with `contextlib.closing` (`tests/test_x3_sqlite_closing.py`, verified under `-W error::ResourceWarning`).
+- **X4:** Documented non-`HttpOnly` session cookies and per-username lockout under `Known limitations` in `docs/SECURITY_AUDIT_AND_HARDENING.md`.
+
+### H1–H5. Repo hygiene
+- Removed dead scratch scripts/files (`H1`), moved personal notes to gitignored `private-notes/` (`H2`), replaced `.gitignore` with clean Python rules (`H3`), standardized runtime branding while keeping Yan Cotta attribution + `Origins & Credits` (`H4`), and updated `TODO.md` (`H5`).
+
+### P1–P4 & D1–D2. Packaging, CI, framework updates, and docs
+- **P1–P2:** Unified root `requirements.txt` around `docker/requirements-*.txt`, copied `src/` into `docker/streamlit.Dockerfile`, split dev bind mounts into `docker-compose.dev.yml` (`tests/test_p2_docker_no_source_mounts.py`).
+- **P3:** Configured `ruff` (`E,F,W,I,B,UP`) in `pyproject.toml`, replaced `xml.etree.ElementTree` with `defusedxml`, added `ruff check .`, `bandit -r src -ll`, and `--cov-fail-under=75` to CI.
+- **P4:** Migrated `@app.on_event("startup")` to FastAPI `lifespan` and `PyPDF2` to `pypdf` (`tests/test_p4_lifespan_and_pypdf.py`).
+- **D1–D2:** Rewrote `README.md` and synchronized all surviving `docs/` files, deleting `MCP_IN_DEPTH.md` and `line_by_line_explanation.md`.
 - **Files touched:** `src/agents/async_orchestrator.py`.
 - **Tests:** `tests/test_b3_late_results.py`.

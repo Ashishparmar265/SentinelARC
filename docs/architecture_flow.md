@@ -1,230 +1,114 @@
 # SentinelARC Architecture & Flow Documentation
 
-> **System Architecture**: SentinelARC is an enterprise-grade, asynchronous, multi-agent academic research and fact-checking platform. Agents operate as distributed micro-services coordinated by a stateless hub-and-spoke state machine over RabbitMQ (AMQP), exposing Model Context Protocol (MCP) tool interfaces and serving a reactive Streamlit web dashboard.
+> **System Architecture**: SentinelARC coordinates seven specialized Python agents over RabbitMQ (`aio-pika`), persisting workflow state, user sessions, and multi-tier TTL caches in SQLite while serving research workflows and Groq-backed chat from a Streamlit dashboard and FastAPI gateway.
 
 ---
 
-## 1. Architectural Paradigm: Asynchronous Micro-Agents (Hub-and-Spoke)
+## 1. Distributed Hub-and-Spoke Pipeline
 
-SentinelARC replaces brittle monolithic research scripts with an **asynchronous hub-and-spoke event-driven swarm**. 
-
-```
+```text
                           ┌──────────────────────────┐
                           │   Streamlit Web UI       │
-                          │   (Port 8501, Auth/Chat) │
+                          │   (streamlit_app.py)     │
                           └─────────────┬────────────┘
-                                        │ HTTP POST /research
+                                        │ HTTP POST /research (X-Internal-Key)
                                         ▼
                           ┌──────────────────────────┐
-                          │   FastAPI Core Engine    │
-                          │   (Port 8000, async_main)│
+                          │   FastAPI Gateway        │
+                          │   (async_main.py :8000)  │
                           └─────────────┬────────────┘
-                                        │ In-Memory Invocation
+                                        │ AMQP TASK_ASSIGN (start_research)
                                         ▼
                           ┌──────────────────────────┐
                           │ AsyncOrchestratorAgent   │
-                          │ (Stateless Hub Director) │
+                          │ (SQLite-Backed Hub)      │
                           └─────────────┬────────────┘
                                         │
-           ┌────────────────────────────┼───────────────────────────┐
-           │ AMQP (TASK_ASSIGN)         │ AMQP (TASK_ASSIGN)        │ AMQP (TASK_ASSIGN)
-           ▼                            ▼                           ▼
+        ┌───────────────────────────────┴───────────────────────────────┐
+        ▼                               ▼                               ▼
 ┌──────────────────────┐    ┌──────────────────────┐    ┌──────────────────────┐
-│  AsyncSearchAgent    │    │ AsyncExtractionAgent │    │ AsyncFactCheckerAgent│
-│  - HyDE Expansion    │    │ - Batch Semaphore(5) │    │ - 4-Layer NLI Funnel │
-│  - 5 Parallel APIs   │    │ - Native PyPDF2      │    │ - Benchmark Anchoring│
-│  - Citation Velocity │    │ - Unpaywall/CORE OA  │    │ - Epistemic Weighting│
-│  - 1-Hop Lineage Tree│    │ - IMRAD Token Strip  │    │ - Consensus Engine   │
+│  AsyncSearchAgent    │    │ AsyncExtractionAgent │    │ AsyncSynthesisAgent  │
+│ - LLM Query Expand   │    │ - Native pypdf       │    │ - 5-Part Survey      │
+│ - 5 Scholarly APIs   │    │ - Unpaywall / CORE   │    │ - Tech Matrix Table  │
+│ - Citation Velocity  │    │ - SSRF web_fetch     │    │ - Inline [Title](URL)│
+│ - LLM Relevance Filt │    │ - IMRAD + Benchmarks │    │ - Fallback Builder   │
 └──────────┬───────────┘    └──────────┬───────────┘    └──────────┬───────────┘
-           │ DATA_SUBMIT                │ DATA_SUBMIT               │ DATA_SUBMIT
-           └────────────────────────────┼───────────────────────────┘
-                                        │
-           ┌────────────────────────────┴───────────────────────────┐
-           │ AMQP (TASK_ASSIGN)                                     │ AMQP (TASK_ASSIGN)
-           ▼                                                        ▼
-┌───────────────────────────────┐               ┌───────────────────────────────┐
-│     AsyncSynthesisAgent       │               │      AsyncFileSaveAgent       │
-│ - 5-Part Survey Paper Taxonomy│               │ - Atomic Tempfile + Rename    │
-│ - Executive Consensus Banner  │               │ - Markdown + .meta.json + HTML│
-│ - Comparative Technical Matrix│               │ - SHA-256 Checksum            │
-│ - Clickable Inline Citations  │               │ - SQLite Reports DB Insert    │
-└──────────────┬────────────────┘               └───────────────┬───────────────┘
-               │ DATA_SUBMIT                                    │ DATA_SUBMIT
-               └────────────────────────┼───────────────────────┘
-                                        ▼
-                          ┌──────────────────────────┐
-                          │ Workflow Complete        │
-                          │ (UI Poller picks report) │
-                          └──────────────────────────┘
+           └───────────────────────────┼───────────────────────────────┘
+                                       ▼
+                     ┌───────────────────────────────────┐
+                     │ AsyncFactCheckerAgent             │
+                     │ (Post-Synthesis Grounding Check)  │
+                     │ - Sentence Claim Extraction       │
+                     │ - Cited-Source NLI Verification   │
+                     │ - Banner & Verdict Summary        │
+                     └─────────────────┬─────────────────┘
+                                       │
+                                       ▼
+                     ┌───────────────────────────────────┐
+                     │ AsyncFileSaveAgent                │
+                     │ - ALLOWED_ROOTS Check             │
+                     │ - Atomic Tempfile + os.replace    │
+                     │ - SHA-256 + .meta.json + .html    │
+                     │ - SQLite reports Row Insert       │
+                     └─────────────────┬─────────────────┘
+                                       │
+                                       ▼
+                     ┌───────────────────────────────────┐
+                     │ Workflow Complete (SQLite State)  │
+                     │ (Streamlit polls workflows table) │
+                     └───────────────────────────────────┘
 ```
 
-### Why Hub-and-Spoke over Linear Daisy-Chaining?
-1. **Isolated State Machine**: In a pipeline (Agent A -> Agent B -> Agent C), a failure in Agent B crashes the entire flow with zero recovery. In SentinelARC's Hub-and-Spoke design, every agent communicates exclusively with the `AsyncOrchestratorAgent`. The Orchestrator retains full lifecycle control, retrying failed stages, falling back across secondary models, and pruning completed tasks.
-2. **Stateless Concurrency (`task_id`)**: The Orchestrator stores active jobs in `self.active_workflows[task_id]`. There are no global mutable variables, ensuring zero cross-talk across hundreds of concurrent research tasks.
-3. **Decoupled Heavy Compute**: Specialized workers (Search, Extract, Fact-Check, Synthesis) scale independently across threads, Docker containers, or Kubernetes pods without altering application logic.
+### Key Control-Plane Properties
+1. **Persisted State Machine:** `AsyncOrchestratorAgent` stores workflow metadata and stage payloads both in `active_workflows[task_id]` and in the SQLite `workflows` table (`stage`, `stage_started_at`, `search_retries`, `fallback_dispatched`, `*_json` payloads) so worker restarts can mark stale jobs failed or reload recent active workflows cleanly.
+2. **Stage Watchdogs & Cooperative Cancellation:** `periodic_task()` enforces configurable timeouts per stage (`STAGE_TIMEOUT_SEARCH`, `STAGE_TIMEOUT_EXTRACTION`, `STAGE_TIMEOUT_SYNTHESIS`, `STAGE_TIMEOUT_GROUNDING_CHECK`, `STAGE_TIMEOUT_SAVE`). Non-`in_progress` workflows (cancelled, failed, timed out) ignore late arriving results (`B3`).
 
 ---
 
-## 2. The Complete 6-Stage Research Lifecycle
+## 2. Research Lifecycle Stages
 
-### Stage 1: Request Initiation & Authentication (`streamlit_app.py` & `async_main.py`)
-1. **User Authentication**: The user logs in or registers via Streamlit. Passwords are pre-hashed using `SHA-256` before passing into `bcrypt` (bypassing bcrypt's 72-byte truncation limit while guaranteeing maximum entropy).
-2. **Request Dispatch**: The user submits a research prompt (e.g., *"Direct Preference Optimization vs RLHF in LLM Alignment"*). Streamlit dispatches an HTTP `POST` request to `http://synapse-agents:8000/research` containing:
-   - `query`: The user's query string.
-   - `user_id`: The authenticated integer ID.
-   - `task_id`: A unique UUID string (e.g., `task_a8f9b2c1`).
-3. **In-Memory Handoff**: FastAPI receives the JSON payload, creates a workflow entry in `AsyncOrchestratorAgent` via `orchestrator.start_research(task_id, query, user_id)`, and immediately returns `{"status": "accepted", "task_id": task_id}` to Streamlit.
-4. **Non-Blocking UI Polling**: Streamlit enters a polling loop with `time.sleep(2)` and `st.rerun()`, checking `sentinelarc.db` and `/output/reports/{user_id}/` for the finished artifact.
+### Stage 0: Auth, Limits & Request Dispatch (`streamlit_app.py` -> `async_main.py`)
+1. Users authenticate via `passlib`/`bcrypt` (`SHA-256` + `base64` pre-hash) with per-username login lockouts and timed/hashed `sentinelarc_session` cookies (`Secure; SameSite=Strict`).
+2. `POST /research` checks `X-Internal-Key`, validates `ResearchRequest`, enforces per-user concurrent/hourly and global concurrent limits (`check_workflow_limits`), inserts a `Workflow` row in SQLite, and publishes `start_research` via RabbitMQ (`RabbitMQBus`) to `orchestrator`.
+3. Streamlit polls `workflows` (`stage` in `["search", "extraction", "synthesis", "grounding_check", "save"]`) until a terminal status (`completed`, `failed`, `timed_out`, `cancelled`) appears.
 
-### Stage 2: Central Orchestration (`src/agents/async_orchestrator.py`)
-1. **Workflow Allocation**: The Orchestrator registers `task_id` in `self.active_workflows[task_id]`:
-   ```python
-   self.active_workflows[task_id] = {
-       "task_id": task_id,
-       "user_id": user_id,
-       "query": query,
-       "search_results": [],
-       "extracted_content": [],
-       "fact_check_results": {},
-       "synthesis_report": {},
-       "start_time": datetime.utcnow(),
-       "status": "searching"
-   }
-   ```
-2. **Task Assignment**: The Orchestrator serializes a `TaskAssignPayload` (`task_type="web_search"`) inside an `ACPMessage` and dispatches it over AMQP directly to the `search_agent` queue.
+### Stage 1: `search` (`src/agents/async_search_agent.py`)
+1. **LLM Query Expansion:** Optionally expands the user query via Groq (`AsyncGroq`) when `GROQ_API_KEY` is configured (`_expand_query_with_llm`).
+2. **Multi-Source Search:** Concurrently queries OpenAlex, Semantic Scholar, arXiv (Atom XML parsed via `defusedxml`), PubMed, and Crossref.
+3. **Scoring & Filtering:** Computes citation velocity, flags anchor papers (`>= 3x` batch median), expands 1-hop OpenAlex citation lineage for top anchors, runs an **LLM relevance filter** over candidates via Groq, and sorts results by `(is_anchor, citation_velocity)`.
+4. **Caching:** Reads/writes non-degraded search results to `search_cache` (`SEARCH_CACHE_TTL_HOURS=24`).
 
-### Stage 3: Multi-Source Empirical Search (`src/agents/async_search_agent.py`)
-1. **HyDE Semantic Query Expansion**: The Search Agent constructs a hypothetical scientific abstract using Groq (or local Ollama fallback) to generate dense semantic keywords, academic acronym expansions, and Boolean query operators.
-2. **5-Engine Parallel Ingestion**: Uses `asyncio.gather()` to query 5 scientific engines concurrently:
-   - **OpenAlex API**: Broad open metadata, concepts, and citation metrics.
-   - **Semantic Scholar API**: Influential citations and TLDR abstracts (with 3-stage exponential backoff for 429 rate limits).
-   - **arXiv API**: Preprints and physics/CS literature via direct Atom XML parsing.
-   - **PubMed API**: Biomedical and clinical research publications.
-   - **Crossref API**: Formal publication records, publisher metadata, and verified DOIs.
-3. **Citation Velocity Metric ($\frac{\text{citations}}{\Delta t}$)**: Instead of ranking purely on raw citation counts (which heavily biases toward older papers), the agent computes:
-   $$\text{Velocity} = \frac{\text{Total Citations}}{\max(1, \text{Current Year} - \text{Publication Year})}$$
-4. **Seminal Anchor Detection**: Identifies breakthrough papers exceeding $3\times$ the batch median citation count, tagging them as foundational reference anchors.
-5. **1-Hop Citation Lineage Tree**: Gathers key references and citing papers for the top seminal anchors to build contextual depth.
-6. **Search Memoization**: Checks `search_cache` in `output/sentinelarc.db` before network calls ($0.21\text{ms}$ return on cache hit).
-7. **Handoff**: Packages up to 10 structured paper metadata objects and transmits them back to Orchestrator via `DATA_SUBMIT`.
+### Stage 2: `extraction` (`src/agents/async_extraction_agent.py`)
+1. **Bounded Concurrency:** Processes up to 8 candidate papers under `asyncio.Semaphore(5)`.
+2. **Retrieval Cascade:**
+   - **Native PDF stream:** Downloads PDFs up to `MAX_PDF_BYTES` (default 20 MB) and parses via `pypdf` on a worker thread (`asyncio.to_thread`).
+   - **Open-access discovery (Unpaywall):** Looks up OA PDF/HTML locations via Unpaywall when DOI and `CONTACT_EMAIL` are configured (skipped otherwise).
+   - **Safe HTML web fetch (`src/web_fetch.py`):** Uses `httpx` GET (`http`/`https` only, 10s timeout, 5 MB streamed cap, max 3 redirects) with DNS/IP SSRF validation on every hop and `trafilatura.extract` readable-text extraction.
+   - **CORE open-access fallback:** Queries CORE API when `CORE_API_KEY` is configured or open endpoints allow.
+   - **Abstract fallback:** Uses paper abstract metadata if full text cannot be retrieved.
+3. **IMRAD & Benchmarks:** Segments document sections, strips trailing bibliography past the midpoint, extracts numerical benchmark snippets, and caches successful non-fallback extractions in `document_cache` (`DOC_CACHE_TTL_HOURS=24`).
 
-### Stage 4: Batch Extraction & Paywall Bypass (`src/agents/async_extraction_agent.py`)
-1. **Batch Concurrency**: Receives a single `batch_extract` task and processes papers concurrently bounded by `asyncio.Semaphore(5)`.
-2. **Native PDF Stream Parsing**: Detects `.pdf` URLs and downloads the byte stream directly into a memory buffer (`io.BytesIO`), parsing text natively with `PyPDF2` (bypassing slow and lossy HTML DOM scrapers).
-3. **Open-Access Paywall Bypass**:
-   - Queries **Unpaywall API** (`https://api.unpaywall.org/v2/`) using paper DOIs to locate legal open-access PDF mirrors.
-   - Falls back to **CORE API** (`https://api.core.ac.uk/v3/`) for institutional repository full texts.
-4. **IMRAD Structure Segmentation & Reference Stripping**: Academic papers dedicate 30% to 50% of their text to bibliographies, author affiliations, and appendices. The Extraction Agent identifies standard IMRAD headers (*Introduction, Methods, Results, Discussion*) and strips bibliography sections, cutting context tokens by ~45% and preventing LLM context window overflows.
-5. **Quantitative Benchmark Extraction**: Employs rigorous regex patterns to isolate empirical benchmarks (e.g., `87.4% accuracy`, `3.2x speedup`, `p < 0.001`, `12ms latency`), packaging them into `numerical_benchmarks`.
-6. **Document Cache**: Persists parsed clean texts in `document_cache` ($0.42\text{ms}$ retrieval).
-7. **Handoff**: Returns clean full texts, IMRAD sections, and numerical benchmarks via `DATA_SUBMIT`.
+### Stage 3: `synthesis` (`src/agents/async_synthesis_agent.py`)
+1. Generates a Comparative Technical Matrix table (`📄 Full Text` vs `📝 Abstract` retrieval status, datasets/metrics where extracted) and calls Groq (`GROQ_MODEL` -> secondary `openai/gpt-oss-20b` -> deterministic `build_fallback_report()` fallback) to produce a structured 5-part survey with inline clickable citations `[Paper Title](URL)`.
+2. Caches valid non-fallback surveys in `synthesis_cache` (`SYNTHESIS_CACHE_TTL_HOURS=24`).
 
-### Stage 5: 4-Layer Grounded Scientific Verification Funnel (`src/agents/async_fact_checker_agent.py`)
-Unlike naive LLM fact-checkers that perform zero-shot parametric "truth tests" (which hallucinate heavily), SentinelARC runs a **4-Layer Grounded Verification Funnel**:
+### Stage 4: `grounding_check` (`src/agents/async_fact_checker_agent.py`)
+1. **Sentence & Citation Splitting:** Splits the synthesized report prose into claim sentences (`extract_report_claims`), identifying sentences containing inline markdown citations `[Title](URL)` vs uncited claims (counted as `unsupported`).
+2. **Cited-Source NLI Evaluation:** Matches each cited claim URL/title strictly to its retrieved source text (via normalized URL/DOI/title lookup) and runs Groq NLI (`ENTAILMENT`, `NEUTRAL`, `CONTRADICTION`) plus numerical token checks.
+3. **Report Banner Insertion:** Computes honest counts (`supported`, `unsupported`, `contradicted`, `neutral`) and confidence (`None` / `Unverified` when `checked == 0`), inserting the Report Grounding Check banner directly into the report (`inject_grounding_banner`). Caches individual NLI checks in `fact_check_cache`.
 
-1. **Layer 1: Grounded Natural Language Inference (NLI)**:
-   - **Premise**: The raw extracted IMRAD text snippet from the source paper.
-   - **Hypothesis**: The extracted scientific claim.
-   - **Classification**: LLM acts as a strict NLI evaluator outputting `ENTAILMENT`, `CONTRADICTION`, or `NEUTRAL / UNVERIFIABLE`, accompanied by a verbatim 1-sentence grounding quote.
-2. **Layer 2: Quantitative & Benchmark Anchoring**:
-   - Isolates all numbers, metrics, and percentages in the hypothesis.
-   - Cross-matches against `numerical_benchmarks` using regex and semantic alignment.
-   - Flags digit swaps, unit errors, or fabricated speedups.
-3. **Layer 3: Epistemic Weighting (Source Credibility)**:
-   - Calibrates NLI confidence with empirical metadata:
-     - Base NLI Confidence: $0.0 - 1.0$
-     - Crossref DOI Verified: $+0.05$
-     - High Citation Velocity / Peer Reviewed: $+0.10$
-     - Non-reviewed Preprint with 0 citations: $-0.05$
-4. **Layer 4: Cross-Document Scientific Consensus Engine**:
-   - Cross-references entailed claims across all papers.
-   - If Paper A claims *"Method X improves generalization"* while Paper B claims *"Method X causes catastrophic forgetting under condition Y"*, the status automatically shifts to `CONTESTED / SCIENTIFIC DEBATE`.
-5. **Fact Cache**: Stores results in `fact_check_cache` ($0.34\text{ms}$).
-6. **Handoff**: Emits comprehensive verification breakdown, verified claims list, contested debates, and epistemic confidence scores to the Orchestrator.
-
-### Stage 6: 5-Part Survey Paper Synthesis (`src/agents/async_synthesis_agent.py`)
-1. **Taxonomy Enforcement**: Synthesizes a structured survey paper strictly formatted into 5 sections:
-   - **Section 1: Executive Consensus & Disagreement Banner**: Displays high-level consensus, contested debates, and epistemic confidence badges.
-   - **Section 2: Comprehensive Comparative Technical Matrix**: A Markdown comparison table summarizing:
-     - `Paper / Method`
-     - `Datasets / Benchmarks`
-     - `Reported Metrics`
-     - `NLI Entailment Status`
-     - `Epistemic Tier`
-   - **Section 3: Thematic Deep Dives & Synthesis**: Methodological taxonomies, theoretical foundations, and empirical trade-offs across papers.
-   - **Section 4: Critical Open Challenges & Vulnerabilities**: Limitations, failure modes, scalability bottlenecks, and benchmark saturation.
-   - **Section 5: Grounded Epistemic Bibliography**: Full citations with verified DOIs, open-access URLs, publication venues, and citation counts.
-2. **Clickable Inline Citations**: Strictly enforces markdown link citations throughout prose (e.g., `[Vaswani et al.](https://doi.org/...)` or `[^1]`), eliminating unanchored claims.
-3. **Synthesis Cache**: Checks `synthesis_cache` for identical query/source pairings ($< 1\text{ms}$).
-4. **Handoff**: Sends finalized report markdown to Orchestrator via `DATA_SUBMIT`.
-
-### Stage 7: Atomic Persistence & Multi-Tenant Storage (`src/agents/async_file_save_agent.py`)
-1. **User Isolation**: Formats destination path to `/output/reports/{user_id}/` (e.g., `/output/reports/1/`).
-2. **POSIX Atomic Tempfile Write**:
-   - Writes raw content to a unique temporary file (`.tmp_xyz`) in the target directory.
-   - Performs `os.replace(temp_path, final_path)`, which is an atomic filesystem operation on POSIX kernels.
-   - Prevents zero-byte file corruptions if processes are terminated mid-write.
-3. **Artifact Ecosystem Generated**:
-   - **Markdown Report**: `research_report_YYYYMMDD_HHMMSS.md`
-   - **Metadata Sidecar**: `research_report_YYYYMMDD_HHMMSS.meta.json` containing query, timestamp, sources count, verified facts count, SHA-256 hash, and user ID.
-   - **Standalone HTML Export**: Beautifully styled self-contained HTML document with clean typography and responsive tables.
-4. **SQLite Persistence**: Directly connects to `output/sentinelarc.db` using native `sqlite3` driver with Write-Ahead Logging (WAL) to insert records into the `reports` table.
-5. **Handoff**: Emits completion payload to Orchestrator. The Streamlit UI poller detects the database entry and file, immediately rendering the interactive report on screen!
+### Stage 5: `save` (`src/agents/async_file_save_agent.py`)
+1. Validates destination paths directly against `ALLOWED_ROOTS` (blocking traversal and symlinks).
+2. Atomically writes `.md`, `.meta.json` (with real SHA-256 digest and grounding summary), and escaped `.html` (`MarkdownIt("commonmark", {"html": False})`) via temp files + `os.fsync()` + `os.replace()`.
+3. Inserts the report row into SQLite `reports` only when `user_id` validates as a positive integer (`L1`), then notifies the orchestrator to complete the workflow.
 
 ---
 
-## 3. Dual-Mode Execution Architecture
+## 3. Dual Execution Modes
 
-SentinelARC supports two distinct operational modes:
-
-| Feature | Deep Research Mode | Direct Bypass (General Chat) |
+| Feature | Research AI (`POST /research`) | General AI Chat (`POST /general_chat`) |
 |---|---|---|
-| **Trigger** | Research query, "Research" button, or academic prompt | General conversational prompt |
-| **Backend Route** | `POST /research` | `POST /general_chat` |
-| **Execution** | Asynchronous Multi-Agent Swarm (AMQP) | Direct synchronous streaming proxy |
-| **Workers Involved** | Search, Extraction, FactChecker, Synthesis, FileSave | Direct Groq/Ollama LLM connection |
-| **End-to-End Latency** | 22–31 seconds | Sub-second (< 800ms) |
-| **Output Artifacts** | Markdown Report, `.meta.json`, HTML, DB row | Streamed chat response in UI |
-| **Fact-Checking** | 4-Layer Grounded NLI Funnel | Single-shot model reasoning |
-
----
-
-## 4. Multi-Tier Caching Architecture
-
-To achieve low latency and avoid redundant network and LLM costs, SentinelARC features multi-tier SQLite caching at `output/sentinelarc.db`:
-
-```
-User Query ──► [Search Cache] ──(Hit)──► Instant Sources (0.21ms)
-                     │ (Miss)
-                     ▼
-              Multi-Source Web Search
-                     │
-Paper URLs ──► [Document Cache] ─(Hit)──► Instant Clean Text (0.42ms)
-                     │ (Miss)
-                     ▼
-              Batch Extraction & Paywall Bypass
-                     │
-Claims/Premise►[Fact Cache] ────(Hit)──► Instant NLI Verification (0.34ms)
-                     │ (Miss)
-                     ▼
-              4-Layer NLI Verification Funnel
-                     │
-Report Context►[Synthesis Cache]─(Hit)──► Instant Final Report (0.89ms)
-                     │ (Miss)
-                     ▼
-              5-Part Survey Synthesis
-```
-
----
-
-## 5. Summary of System Specifications
-
-- **Message Broker**: RabbitMQ 3.x (Management on `:15672`, AMQP on `:5672`).
-- **Core API Engine**: FastAPI + Uvicorn on `:8000`.
-- **Frontend Dashboard**: Streamlit on `:8501`.
-- **MCP Primary Tooling Server**: FastAPI on `:8001` (SSE streaming & scraping).
-- **MCP Filesystem Server**: FastAPI on `:8002` (Sandboxed file operations with MCP Roots).
-- **Primary LLM**: Groq API (`qwen/qwen3.8-27b` or `llama-3.3-70b-versatile`).
-- **Local Fallback LLM**: Ollama (`http://localhost:11434`).
-- **Database Engine**: SQLite 3 with Write-Ahead Logging (`output/sentinelarc.db`).
-- **Monitoring & Telemetry**: Prometheus on `:9090`, Grafana on `:3000`.
+| **Backend Path** | FastAPI -> RabbitMQ -> 7 workers | FastAPI -> Groq `AsyncGroq` stream |
+| **Model Allowlist** | `GROQ_MODEL` (agents) | `ALLOWED_CHAT_MODELS` |
+| **Role Validation** | Structured `ResearchRequest` | Strict `user` / `assistant` history roles (`X2`) |
+| **Outputs** | `.md`, `.meta.json`, `.html`, SQLite row | Plain-text streaming chunks |

@@ -1,6 +1,8 @@
 # SentinelARC: Filesystem Protocol, Storage Resilience & Dashboard UI Enhancements
 
-This document provides a comprehensive technical breakdown of the architectural enhancements, security upgrades, and user experience optimizations implemented in SentinelARC.
+> **Historical Archive Note:** This document captures an earlier pre-cleanup milestone that paired direct atomic writes with an HTTP MCP filesystem server (`8002`). The MCP server was later removed (`C1`); `AsyncFileSaveAgent` now performs direct atomic writes and `ALLOWED_ROOTS` path validation directly, and `streamlit_app.py` renders only real SHA-256 checksums (`C2`) alongside the 5-stage Research Swarm (`search -> extraction -> synthesis -> grounding_check -> save`, `C3`).
+
+This document provides a historical breakdown of the storage, atomic write, and dashboard enhancements originally added in SentinelARC.
 
 ---
 

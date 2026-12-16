@@ -1,108 +1,41 @@
 # SentinelARC User Guide
 
-> **User Manual & Dashboard Walkthrough**: Learn how to interact with SentinelARC through its responsive Streamlit web dashboard (`http://localhost:8501`), initiate deep research tasks, inspect grounded fact-checking matrices, and export academic survey papers.
+> **Dashboard Walkthrough**: Using the Streamlit web UI (`http://localhost:8501` locally or via Caddy HTTPS in production) to run multi-agent literature reviews, inspect post-synthesis grounding banners, chat with Groq models, and export reports.
 
 ---
 
-## 1. Accessing the Dashboard
+## 1. Authentication & Sessions
 
-Once the SentinelARC services are started via Docker Compose or locally:
-1. Open your web browser and navigate to:
-   ```
-   http://localhost:8501
-   ```
-2. You will be greeted by the **SentinelARC Security Gateway**.
-
----
-
-## 2. Authentication & Data Isolation
-
-To guarantee total data privacy and user separation, all reports and histories are strictly scoped to authenticated user accounts.
-
-### Account Registration & Login
-1. **New Users**: Select the **Register** tab. Enter a unique username and password.
-   - *Security Note*: Passwords of any length are supported. SentinelARC applies SHA-256 pre-hashing before bcrypt encryption to guarantee maximum entropy.
-2. **Existing Users**: Select the **Login** tab and enter your credentials.
-3. Upon successful authentication, your user session is initialized, and your private research library is mounted.
+1. Navigate to the Streamlit URL (`http://localhost:8501` in `docker-compose.yml`).
+2. **Register** a username (`3–30` characters: letters, digits, `_`, `.`, `-`) and password (`>= 8` characters), or **Sign In** with an existing account.
+   - Passwords are pre-hashed (`SHA-256` + `base64`) and hashed with `passlib`/`bcrypt`.
+   - 5 failed sign-in attempts within 15 minutes temporarily lock out that username for 15 minutes.
+3. Optional **Keep me signed in** sets a 7-day `sentinelarc_session` cookie (otherwise 12 hours).
 
 ---
 
-## 3. The Dashboard Layout
+## 2. Operating Modes
 
-The interface is structured into two main workspaces:
+Select a mode in the sidebar:
 
-```
-┌───────────────────────────────┬────────────────────────────────────────────────────────┐
-│           SIDEBAR             │                       MAIN VIEW                        │
-│                               │                                                        │
-│ • User Profile & Logout       │ • Mode Switcher:                                       │
-│ • System & Agent Health       │   [ Deep Research Swarm ]  [ Direct LLM Bypass ]       │
-│ • LLM Engine Selector:        │                                                        │
-│   (Groq Cloud / Local Ollama) │ • Chat / Prompt Input Box                              │
-│ • Past Research Reports:      │ • Live Progress Indicator (Searching, Extracting...)  │
-│   - Select previous report    │ • Report Viewer:                                       │
-│   - Download Markdown (.md)   │   - Executive Consensus & Disagreement Banner          │
-│   - Download Standalone HTML  │   - Comparative Technical Matrix Table                 │
-│                               │   - Thematic Synthesis & Open Challenges               │
-│                               │   - Grounded Epistemic Bibliography                    │
-└───────────────────────────────┴────────────────────────────────────────────────────────┘
-```
+### Mode A: Research AI (Distributed Swarm)
+- Submits your prompt via `POST /research` to the FastAPI gateway, which queues `start_research` on RabbitMQ for the worker pipeline:
+  1. **Search (`search`):** LLM query expansion, concurrent search across OpenAlex, Semantic Scholar, arXiv, PubMed, and Crossref, citation-velocity anchor detection, 1-hop lineage, and LLM relevance filtering.
+  2. **Extraction (`extraction`):** Native `pypdf` PDF parsing (20 MB cap), Unpaywall OA lookup (when `CONTACT_EMAIL` is set), SSRF-guarded `httpx` + `trafilatura` HTML fetch, CORE OA discovery, IMRAD segmentation, and benchmark regex extraction.
+  3. **Synthesis (`synthesis`):** Comparative Technical Matrix table + 5-part survey with inline clickable citations `[Paper Title](URL)` via Groq (with deterministic fallback when LLMs fail).
+  4. **Grounding Check (`grounding_check`):** Splits synthesized report sentences, marks uncited assertions `unsupported`, and evaluates cited claims against their cited source text via NLI (`ENTAILMENT` / `NEUTRAL` / `CONTRADICTION`).
+  5. **Save (`save`):** Atomically writes `.md`, `.meta.json`, and escaped `.html` to `output/reports/{user_id}/` and registers the report in SQLite.
+- Live progress updates track the persisted `workflows` table stage (`Search -> Extraction -> Synthesis -> Grounding -> Save`). Clicking **Stop Search** marks the workflow `cancelled` in SQLite.
+
+### Mode B: General AI (Groq Chat)
+- Streams direct conversational responses from Groq via `POST /general_chat` using models allowed by `ALLOWED_CHAT_MODELS`.
+- Only `user` and `assistant` turns from session history are sent to the model. If `GROQ_API_KEY` is missing or the selected model is unavailable, an inline error banner is shown without crashing the session.
 
 ---
 
-## 4. Operating Modes
+## 3. Inspecting & Exporting Reports
 
-SentinelARC provides two operational modes selectable via the top toggle or prompt context:
-
-### Mode A: Deep Research Swarm (Primary Mode)
-- **When to Use**: Academic literature surveys, technical benchmark comparisons, fact-checking controversial claims, and deep architectural analyses.
-- **How It Works**:
-  1. Enter your academic prompt (e.g., *"Direct Preference Optimization vs RLHF: Sample Efficiency and Overfitting Vulnerabilities"*).
-  2. Click **Submit** or press **Enter**.
-  3. The multi-agent swarm activates over RabbitMQ:
-     - 🔍 **Search Agent**: Gathers papers across OpenAlex, Semantic Scholar, arXiv, PubMed, and Crossref; calculates Citation Velocity; builds 1-hop lineage trees.
-     - 📄 **Extraction Agent**: Downloads full PDFs, strips reference sections to preserve tokens, and extracts empirical benchmarks.
-     - 🛡️ **Fact-Checker Agent**: Runs the 4-Layer Grounded NLI Funnel, matching numerical metrics and detecting scientific consensus vs debate.
-     - ✍️ **Synthesis Agent**: Generates the 5-Part Survey Paper with comparative matrix and inline citations.
-     - 💾 **File Save Agent**: Atomically writes Markdown and HTML exports to `/output/reports/{user_id}/` and registers the report in SQLite.
-  4. Average turnaround: **22–31 seconds**.
-
-### Mode B: Direct Bypass (General Chat Mode)
-- **When to Use**: Quick conceptual queries, code syntax questions, or conversational brainstorming where multi-agent web retrieval is unnecessary.
-- **How It Works**:
-  - The request bypasses the AMQP agent swarm and connects directly to the high-speed LLM engine via `POST /general_chat`.
-  - Streamed response appears in sub-second latency (< 800ms).
-
----
-
-## 5. Inspecting Research Reports
-
-When a Deep Research cycle completes, the resulting report is displayed with rich interactive formatting:
-
-### 1. Executive Consensus & Disagreement Banner
-- Displays an immediate executive summary of findings.
-- Highlights whether literature exhibits **Scientific Consensus** or **Contested Scientific Debate**.
-- Displays the calibrated Epistemic Confidence percentage.
-
-### 2. Comprehensive Comparative Technical Matrix
-A structured table comparing the analyzed papers:
-- **Paper / Model**: Title and seminal anchor tag.
-- **Datasets / Benchmarks**: Testbeds evaluated (e.g., ImageNet, GSM8K, GLUE).
-- **Reported Metrics**: Key empirical speedups, accuracies, or parameter counts.
-- **NLI Entailment**: Verification status (`VERIFIED`, `CONTRADICTION`, `NEUTRAL`).
-- **Epistemic Tier**: Authority ranking based on peer review and citation velocity.
-
-### 3. Clickable Inline Citations & Bibliography
-- Every scientific claim in the prose is anchored with a clickable inline citation link (e.g., `[Vaswani et al., 2017](https://doi.org/...)` or `[^1]`).
-- The bibliography lists verified DOIs, author lists, and open-access PDF links.
-
----
-
-## 6. Exporting Reports
-
-Reports are permanently stored in your user directory:
-- **Markdown (.md)**: Raw GitHub-Flavored Markdown report with tables and equations.
-- **HTML Export**: Standalone HTML document with responsive typography and embedded stylesheets, ready for distribution or printing.
-- **Metadata Sidecar (.meta.json)**: JSON file containing cryptographic SHA-256 hash, execution timestamps, source counts, and validation metrics.
-
-To download, use the **Download Markdown** or **Download HTML** buttons in the sidebar under your active report.
+- **Report Grounding Check Banner:** Displays `GROUNDED`, `PARTIALLY GROUNDED`, `CONTRADICTIONS DETECTED`, or `UNVERIFIED` (with `Unverified` confidence when no cited claims could be checked) alongside exact `supported` / `unsupported` / `contradicted` counts.
+- **Comparative Technical Matrix:** Shows whether full text or abstract only (`📄 Full Text` vs `📝 Abstract`) was retrieved for each paper.
+- **Integrity Badge:** Displays the first 12 hex characters of the real `SHA-256` checksum read from `.meta.json` when available (no badge is shown if `checksum` is absent).
+- **Exports:** Download Markdown (`.md`), standalone HTML (`.html`), JSON sidecar metadata (`.meta.json`), or a formatted PDF (`reportlab`) directly from the report toolbar.

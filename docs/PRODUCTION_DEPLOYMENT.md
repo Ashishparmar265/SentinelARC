@@ -1,170 +1,83 @@
 # SentinelARC Production Deployment Guide
 
-> **Enterprise Operations Guide**: This document details how to deploy, configure, scale, and monitor SentinelARC in production environments using Docker Compose and Kubernetes.
+This guide covers deploying SentinelARC with Docker Compose (`docker-compose.optimized.yml`), persisting SQLite data safely, and monitoring the stack.
 
 ---
 
-## 1. System Requirements
+## 1. Prerequisites
 
-### Hardware Sizing
-| Environment | CPU Cores | RAM | Disk Storage | Target Concurrent Workflows |
-|---|---|---|---|---|
-| **Development** | 4 cores | 8 GB | 20 GB SSD | 1–5 workflows |
-| **Production (Standard)** | 8 cores | 16 GB | 50 GB NVMe | 10–25 workflows |
-| **Production (High-Scale)** | 16+ cores | 32 GB | 100+ GB NVMe | 50+ concurrent workflows |
-
-### Software Prerequisites
-- **Docker Engine**: 24.0+
-- **Docker Compose**: 2.20+
-- **Kubernetes**: 1.26+ (Optional, for enterprise pod orchestration)
-- **NVIDIA Container Toolkit**: Optional (only required if running local GPU-accelerated Ollama instances)
+- **Docker Engine** & **Docker Compose** (v2)
+- Strong unique secrets populated in `.env` (never commit `.env` or runtime databases)
 
 ---
 
-## 2. Deployment Topology & Port Bindings
+## 2. Production Service Topology (`docker-compose.optimized.yml`)
 
-```
-                              Internet / User Traffic
-                                         │
-                    ┌────────────────────┴────────────────────┐
-                    │                                         │
-                    ▼                                         ▼
-         ┌─────────────────────┐                   ┌─────────────────────┐
-         │  Streamlit Web UI   │                   │  FastAPI Backend    │
-         │  Port 8501 (HTTP)   │                   │  Port 8000 (HTTP)   │
-         └──────────┬──────────┘                   └──────────┬──────────┘
-                    │                                         │
-                    └────────────────────┬────────────────────┘
-                                         │
-                                         ▼
-                              ┌─────────────────────┐
-                              │ RabbitMQ Message    │
-                              │ Broker (AMQP 5672)  │
-                              │ Management (15672)  │
-                              └──────────┬──────────┘
-                                         │
-             ┌───────────────────────────┼───────────────────────────┐
-             │                           │                           │
-             ▼                           ▼                           ▼
-┌─────────────────────────┐ ┌─────────────────────────┐ ┌─────────────────────────┐
-│ Primary Tooling MCP     │ │ Filesystem MCP Server   │ │ Prometheus & Grafana    │
-│ Port 8001 (FastAPI/SSE) │ │ Port 8002 (FastAPI)     │ │ Ports 9090 & 3000       │
-└─────────────────────────┘ └─────────────────────────┘ └─────────────────────────┘
-```
+Only `caddy` publishes host ports (`80`, `443`). All internal containers communicate exclusively over `synapse-network`:
 
-### Complete Port Map
+| Service | Container Name | Purpose |
+|---|---|---|
+| `caddy` | `synapse-caddy` | Automatic HTTPS reverse proxy (`80`, `443`) to `synapse-streamlit:8501` |
+| `synapse-streamlit` | `synapse-streamlit` | Multi-user Streamlit dashboard (baked `src/` & `streamlit_app.py`) |
+| `synapse-agents` | `synapse-agents` | FastAPI gateway (`:8000`) dispatching `/research` to RabbitMQ & `/general_chat` to Groq; exposes internal `/metrics` on `:9090` |
+| `worker-orchestrator` | `sentinelarc-worker-orchestrator` | Runs `python -m src.worker --agent orchestrator` |
+| `worker-search` | `sentinelarc-worker-search` | Runs `python -m src.worker --agent search_agent` |
+| `worker-extraction` | `sentinelarc-worker-extraction` | Runs `python -m src.worker --agent extraction_agent` |
+| `worker-grounding` | `sentinelarc-worker-grounding` | Runs `python -m src.worker --agent fact_checker_agent` |
+| `worker-synthesis` | `sentinelarc-worker-synthesis` | Runs `python -m src.worker --agent synthesis_agent` |
+| `worker-file-save` | `sentinelarc-worker-file-save` | Runs `python -m src.worker --agent file_save_agent` |
+| `worker-logger` | `sentinelarc-worker-logger` | Runs `python -m src.worker --agent logger_agent` |
+| `rabbitmq` | `synapse-rabbitmq` | RabbitMQ 3 management broker (`aio-pika` topic/direct/DLQ exchanges) |
+| `prometheus` | `synapse-prometheus` | Scrapes internal `:9090/metrics` (`--web.enable-admin-api` disabled) |
+| `grafana` | `synapse-grafana` | Monitoring dashboards (`GF_SECURITY_ADMIN_USER` / `GF_SECURITY_ADMIN_PASSWORD`) |
 
-| Service Name | Container Name | Port(s) | Protocol | Purpose |
-|---|---|---|---|---|
-| **Streamlit UI** | `synapse-streamlit` | `8501` | HTTP | Multi-user research dashboard & chat |
-| **FastAPI Core Engine** | `synapse-agents` | `8000` | HTTP | Research API & Agent Swarm runtime |
-| **Primary Tooling MCP** | `synapse-primary-tooling` | `8001` | HTTP / SSE | Web search & streaming text extraction |
-| **Filesystem MCP** | `synapse-filesystem` | `8002` | HTTP | Sandboxed atomic file persistence |
-| **RabbitMQ AMQP** | `synapse-rabbitmq` | `5672` | AMQP 0-9-1 | Inter-agent message bus |
-| **RabbitMQ Management** | `synapse-rabbitmq` | `15672` | HTTP | Broker dashboard (`synapse/synapse123`) |
-| **Prometheus** | `synapse-prometheus` | `9090` | HTTP | Metrics collection and scraping |
-| **Grafana** | `synapse-grafana` | `3000` | HTTP | Visualization dashboard (`admin/synapse123`) |
+*(Note: Production Compose does **not** bind-mount host Python source files; rebuild images with `--build` when code changes. For local live-reload bind mounts, add `-f docker-compose.dev.yml`.)*
 
 ---
 
-## 3. Deployment Option 1: Docker Compose (Recommended)
+## 3. Deploying with Docker Compose
 
-Docker Compose provides a fully orchestrated multi-service environment with automated health checks, dependency resolution, and volume mounts.
-
-### Step 1: Clone and Configure Environment
+### Step 1: Configure `.env`
 ```bash
 git clone https://github.com/Ashishparmar265/SentinelARC.git
 cd SentinelARC
-
-# Copy and configure environment variables
-cp .env.example .env  # Or edit .env directly
+cp .env.example .env
 ```
+Populate at minimum:
+- `INTERNAL_API_KEY` (`openssl rand -hex 32`)
+- `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `RABBITMQ_URL`
+- `GROQ_API_KEY` and `ALLOWED_CHAT_MODELS`
+- `GF_SECURITY_ADMIN_USER` and `GF_SECURITY_ADMIN_PASSWORD`
+- Optionally set `CONTACT_EMAIL` to enable Unpaywall OA lookups and polite scholarly API User-Agents.
 
-Ensure `.env` contains:
+### Step 2: Build & Launch
 ```bash
-GROQ_API_KEY=gsk_your_groq_api_key_here
-GROQ_MODEL=qwen/qwen3.8-27b
-RABBITMQ_URL=amqp://synapse:synapse123@rabbitmq:5672/
-ALLOWED_ROOTS=/app/output,/app/temp,output,temp
-METRICS_ENABLED=true
+docker compose -f docker-compose.optimized.yml up -d --build
 ```
-
-### Step 2: Launch the Stack
+Check status and gateway health:
 ```bash
-docker-compose -f docker-compose.optimized.yml up --build -d
-```
-
-### Step 3: Verify Container Health
-```bash
-docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
-```
-All containers should report `healthy`.
-
----
-
-## 4. Deployment Option 2: Kubernetes (Enterprise Cluster)
-
-For high-availability production clusters, SentinelARC provides Kubernetes manifests under [`k8s/`](file:///home/iiitl/SentinelARC/k8s).
-
-### Deployment Steps
-```bash
-# Apply namespace, ConfigMaps, and Secrets
-kubectl apply -f k8s/namespace.yaml
-kubectl apply -f k8s/configmap.yaml
-kubectl apply -f k8s/secrets.yaml
-
-# Deploy RabbitMQ cluster
-kubectl apply -f k8s/rabbitmq-deployment.yaml
-
-# Deploy MCP Servers
-kubectl apply -f k8s/primary-tooling-deployment.yaml
-kubectl apply -f k8s/filesystem-deployment.yaml
-
-# Deploy Core Agents Swarm and Streamlit
-kubectl apply -f k8s/agents-deployment.yaml
-kubectl apply -f k8s/streamlit-deployment.yaml
-
-# Deploy Prometheus and Grafana monitoring
-kubectl apply -f k8s/monitoring/
-```
-
-### Pod Verification
-```bash
-kubectl get pods -n sentinelarc -o wide
+docker compose -f docker-compose.optimized.yml ps
+docker compose -f docker-compose.optimized.yml exec synapse-agents curl -fsS http://localhost:8000/health
 ```
 
 ---
 
-## 5. Persistence, Backups & Disaster Recovery
+## 4. Persistence & Backups
 
-### Persistent Volumes
-- **Database & Reports Storage**: Mounted at `/app/output` (mapped to `./output` on host).
-  - SQLite database file: `output/sentinelarc.db`
-  - User reports directory: `output/reports/{user_id}/`
-- **RabbitMQ State**: Persisted via Docker named volume `rabbitmq_data`.
+- **SQLite Database (`/app/data/sentinelarc.db` -> `./data/sentinelarc.db`)**: Shared bind mount across API gateway, Streamlit UI, and worker containers in WAL mode.
+- **Generated Reports (`/app/output/reports/` -> `./output/reports/`)**: Shared across `worker-file-save`, `worker-orchestrator`, `synapse-agents`, and `synapse-streamlit`.
 
-### Database Backup Strategy
-Because SQLite operates with Write-Ahead Logging (`PRAGMA journal_mode=WAL;`), use the safe online backup API or `sqlite3 .backup`:
+Online hot backup:
 ```bash
-# Safe hot backup of SQLite database
-sqlite3 output/sentinelarc.db ".backup output/backups/sentinelarc_$(date +%Y%m%d_%H%M%S).db"
-
-# Archive generated markdown reports
-tar -czvf output/backups/reports_$(date +%Y%m%d).tar.gz output/reports/
+mkdir -p backups
+sqlite3 data/sentinelarc.db ".backup backups/sentinelarc_$(date -u +%Y%m%d_%H%M%S).db"
+tar -czf backups/reports_$(date -u +%Y%m%d_%H%M%S).tar.gz output/reports/
 ```
 
 ---
 
-## 6. Observability & Performance Tuning
+## 5. CI/CD Pipeline & Unmaintained Drafts
 
-### Prometheus Scrape Endpoints
-- Core FastAPI & Agents: `http://synapse-agents:8000/metrics`
-- Primary Tooling MCP: `http://synapse-primary-tooling:8001/metrics`
-- Filesystem MCP: `http://synapse-filesystem:8002/metrics`
-- RabbitMQ Metrics: `http://synapse-rabbitmq:15672/metrics`
-
-### Production Latency Optimization Checklist
-1. **Groq Cloud Inference**: Set `GROQ_API_KEY` to utilize Groq LPU inference (~250 tokens/sec), reducing survey synthesis from 4 minutes to under 8 seconds.
-2. **SQLite WAL Mode**: Enabled by default (`PRAGMA journal_mode=WAL;`), enabling simultaneous non-blocking reads during writes.
-3. **Multi-Tier SQLite Caches**: Pre-warmed cache handles repeated queries in $< 1\text{ms}$.
-4. **Async Semaphore Bounds**: `asyncio.Semaphore(5)` on Extraction Agent prevents socket starvation and CDN blocking.
+- `.github/workflows/deploy.yml` runs `ruff check .`, `bandit -r src -ll`, `pytest -q --cov=src --cov=async_main --cov-fail-under=75`, and RabbitMQ integration tests (`tests/integration/test_rabbitmq_bus_integration.py`) before deploying to OCI via SSH.
+- Draft Kubernetes YAML manifests live under [`deploy/k8s-experimental/`](../deploy/k8s-experimental/README.md) and are **unmaintained / not production-ready**.
+- [`phantom-supervisor/`](../phantom-supervisor/README.md) is an **experimental prototype** and is not compiled into production containers.
