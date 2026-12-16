@@ -1,11 +1,10 @@
 """Tests for L5: Stop button sets workflow cancelled and orchestrator drops further messages."""
 
-import pytest
 
 import src.database as db_mod
+import streamlit_app
 from src.agents.async_orchestrator import AsyncOrchestratorAgent
 from src.protocols.acp_schema import ACPMessage, ACPMsgType, DataSubmitPayload, StatusUpdatePayload
-import streamlit_app
 
 
 async def test_cancel_workflow_and_orchestrator_drops_further_messages(fake_bus, temp_db):

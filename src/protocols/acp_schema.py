@@ -6,14 +6,15 @@ between agents in the SentinelARC system.
 """
 
 from enum import Enum
-from typing import Dict, Any, Optional
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
 class ACPMsgType(Enum):
     """
     Enumeration of all message types supported by the Agent Communication Protocol.
-    
+
     - TASK_ASSIGN: Assign a task to an agent
     - STATUS_UPDATE: Report progress or status changes
     - DATA_SUBMIT: Submit processed data or results
@@ -32,10 +33,10 @@ class ACPMsgType(Enum):
 class ACPMessage(BaseModel):
     """
     Generic Agent Communication Protocol message structure.
-    
+
     This model supports both direct agent-to-agent messages and broadcast messages.
     For direct messages, use receiver_id. For broadcasts, use topic.
-    
+
     Attributes:
         sender_id: Unique identifier of the sending agent
         receiver_id: Unique identifier of the receiving agent (for direct messages)
@@ -45,12 +46,12 @@ class ACPMessage(BaseModel):
         timestamp: Optional timestamp for message tracking
     """
     sender_id: str = Field(..., description="Unique identifier of the sending agent")
-    receiver_id: Optional[str] = Field(None, description="Target agent ID for direct messages")
-    topic: Optional[str] = Field(None, description="Topic name for broadcast messages")
+    receiver_id: str | None = Field(None, description="Target agent ID for direct messages")
+    topic: str | None = Field(None, description="Topic name for broadcast messages")
     msg_type: ACPMsgType = Field(..., description="Type of message being sent")
-    payload: Dict[str, Any] = Field(default_factory=dict, description="Message-specific data")
-    timestamp: Optional[str] = Field(None, description="Message timestamp")
-    
+    payload: dict[str, Any] = Field(default_factory=dict, description="Message-specific data")
+    timestamp: str | None = Field(None, description="Message timestamp")
+
     def model_post_init(self, __context: Any) -> None:
         """Validate that either receiver_id or topic is provided, but not both."""
         if not self.receiver_id and not self.topic:
@@ -62,29 +63,29 @@ class ACPMessage(BaseModel):
 class TaskAssignPayload(BaseModel):
     """Payload structure for TASK_ASSIGN messages."""
     task_type: str = Field(..., description="Type of task to perform")
-    task_data: Dict[str, Any] = Field(..., description="Task-specific parameters")
+    task_data: dict[str, Any] = Field(..., description="Task-specific parameters")
     priority: int = Field(default=1, description="Task priority (1=high, 5=low)")
 
 
 class StatusUpdatePayload(BaseModel):
     """Payload structure for STATUS_UPDATE messages."""
     status: str = Field(..., description="Current status description")
-    progress: Optional[float] = Field(None, description="Progress percentage (0-100)")
-    task_id: Optional[str] = Field(None, description="Associated task identifier")
+    progress: float | None = Field(None, description="Progress percentage (0-100)")
+    task_id: str | None = Field(None, description="Associated task identifier")
 
 
 class DataSubmitPayload(BaseModel):
     """Payload structure for DATA_SUBMIT messages."""
     data_type: str = Field(..., description="Type of data being submitted")
     data: Any = Field(..., description="The actual data payload")
-    source: Optional[str] = Field(None, description="Source of the data")
-    task_id: Optional[str] = Field(None, description="Associated task identifier")
+    source: str | None = Field(None, description="Source of the data")
+    task_id: str | None = Field(None, description="Associated task identifier")
 
 
 class ValidationRequestPayload(BaseModel):
     """Payload structure for VALIDATION_REQUEST messages."""
     claim: str = Field(..., description="Claim or data to be validated")
-    source_url: Optional[str] = Field(None, description="Original source URL")
+    source_url: str | None = Field(None, description="Original source URL")
     validation_type: str = Field(default="fact_check", description="Type of validation requested")
 
 
@@ -92,12 +93,12 @@ class ValidationResponsePayload(BaseModel):
     """Payload structure for VALIDATION_RESPONSE messages."""
     is_valid: bool = Field(..., description="Whether the claim is valid")
     confidence: float = Field(..., description="Confidence score (0-1)")
-    evidence: Optional[str] = Field(None, description="Supporting evidence")
-    source: Optional[str] = Field(None, description="Validation source")
+    evidence: str | None = Field(None, description="Supporting evidence")
+    source: str | None = Field(None, description="Validation source")
 
 
 class LogBroadcastPayload(BaseModel):
     """Payload structure for LOG_BROADCAST messages."""
     level: str = Field(..., description="Log level (INFO, DEBUG, WARNING, ERROR)")
     message: str = Field(..., description="Log message content")
-    component: Optional[str] = Field(None, description="Component that generated the log")
+    component: str | None = Field(None, description="Component that generated the log")

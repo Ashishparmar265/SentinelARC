@@ -2,15 +2,13 @@
 
 import asyncio
 from pathlib import Path
-from unittest.mock import MagicMock
 
-import pytest
 import responses
 
-from tests.conftest import make_sample_pdf_bytes
-from src.agents.async_search_agent import AsyncSearchAgent
-from src.agents.async_fact_checker_agent import AsyncFactCheckerAgent
 from src.agents.async_extraction_agent import AsyncExtractionAgent
+from src.agents.async_fact_checker_agent import AsyncFactCheckerAgent
+from src.agents.async_search_agent import AsyncSearchAgent
+from tests.conftest import make_sample_pdf_bytes
 
 
 def test_no_sync_groq_calls_in_search_or_fact_checker():

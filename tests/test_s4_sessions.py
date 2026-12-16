@@ -8,9 +8,9 @@ from freezegun import freeze_time
 from sqlalchemy import create_engine, text
 
 import src.database as db_mod
-from src.database import SessionLocal, User, UserSession, SchemaMigration, init_db
-from src.session_utils import create_session, verify_session, delete_session
 import streamlit_app
+from src.database import SessionLocal, User, UserSession, init_db
+from src.session_utils import create_session, delete_session, verify_session
 
 
 def _create_user(username: str = "alice") -> int:
@@ -77,11 +77,19 @@ def test_delete_session_removes_token():
 def test_one_time_session_purge_and_schema_migration(tmp_path, monkeypatch):
     legacy_db = tmp_path / "legacy_sessions.db"
     conn = sqlite3.connect(str(legacy_db))
-    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(50), password_hash VARCHAR(255), created_at DATETIME)")
+    conn.execute(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(50), "
+        "password_hash VARCHAR(255), created_at DATETIME)"
+    )
     conn.execute("INSERT INTO users (id, username, password_hash) VALUES (1, 'legacy', 'hash')")
-    conn.execute("CREATE TABLE user_sessions (id INTEGER PRIMARY KEY, user_id INTEGER, token VARCHAR(255), created_at DATETIME)")
+    conn.execute(
+        "CREATE TABLE user_sessions (id INTEGER PRIMARY KEY, user_id INTEGER, token VARCHAR(255), created_at DATETIME)"
+    )
     conn.execute("INSERT INTO user_sessions (id, user_id, token) VALUES (1, 1, 'leaked_plaintext_token')")
-    conn.execute("CREATE TABLE reports (id INTEGER PRIMARY KEY, user_id INTEGER, file_path VARCHAR(500), query TEXT, created_at DATETIME)")
+    conn.execute(
+        "CREATE TABLE reports (id INTEGER PRIMARY KEY, user_id INTEGER, "
+        "file_path VARCHAR(500), query TEXT, created_at DATETIME)"
+    )
     conn.commit()
     conn.close()
 

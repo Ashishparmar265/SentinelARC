@@ -1,8 +1,8 @@
 """Tests for P2: production containers copy source code and omit source bind mounts."""
 
 from pathlib import Path
-import yaml
 
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

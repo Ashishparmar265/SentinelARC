@@ -1,10 +1,11 @@
 """Tests for L10: same-second reports get unique filenames using task_id/short uuid."""
 
 from pathlib import Path
+
 from freezegun import freeze_time
 
 from src.agents.async_file_save_agent import AsyncFileSaveAgent
-from src.database import SessionLocal, Report
+from src.database import Report, SessionLocal
 
 
 async def test_same_second_reports_do_not_overwrite_each_other(tmp_path, monkeypatch, fake_bus, temp_db):

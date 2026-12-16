@@ -4,7 +4,6 @@ import asyncio
 import ipaddress
 import logging
 import socket
-from typing import Optional
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -110,7 +109,7 @@ async def fetch_readable_web_text(
     timeout_seconds: float = WEB_FETCH_TIMEOUT_SECONDS,
     max_redirects: int = MAX_WEB_REDIRECTS,
     user_agent: str = "SentinelARC/2.0 (+https://github.com/Ashishparmar265/SentinelARC)",
-) -> Optional[str]:
+) -> str | None:
     """
     Fetch an http(s) web page via httpx with SSRF validation on every hop,
     5 MB streamed cap, 10s timeout, at most 3 redirects, and extract readable text via trafilatura.
@@ -151,7 +150,8 @@ async def fetch_readable_web_text(
                         try:
                             if int(content_length) > max_bytes:
                                 logger.warning(
-                                    f"[WebFetch] Aborting download ({content_length} bytes > {max_bytes}): {current_url}"
+                                    f"[WebFetch] Aborting download ({content_length} > {max_bytes}): "
+                                    f"{current_url}"
                                 )
                                 return None
                         except (TypeError, ValueError):

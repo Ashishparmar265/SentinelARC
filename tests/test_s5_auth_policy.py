@@ -4,7 +4,6 @@ import pytest
 from freezegun import freeze_time
 
 import src.database as db_mod
-from src.database import User
 from src.auth_utils import (
     GENERIC_LOGIN_ERROR,
     LOCKOUT_ERROR,
@@ -12,6 +11,7 @@ from src.auth_utils import (
     extract_client_ip,
     register_user,
 )
+from src.database import User
 
 
 def test_hash_password_raises_when_passlib_missing(monkeypatch):

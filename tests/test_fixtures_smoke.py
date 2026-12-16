@@ -2,9 +2,10 @@
 
 import os
 import socket
+
 import pytest
 import requests
-from groq import Groq, AsyncGroq
+from groq import AsyncGroq, Groq
 
 from src.database import SessionLocal, User
 from src.protocols.acp_schema import ACPMessage, ACPMsgType

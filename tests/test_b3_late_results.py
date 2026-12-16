@@ -1,7 +1,7 @@
 """Tests for B3: ignore late results when workflow status != 'in_progress'."""
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -18,7 +18,7 @@ async def test_late_search_results_after_timeout_does_not_restart_pipeline(
     task_id = "t_b3_timeout"
     await orch.start_research("late results topic", user_id=6, task_id=task_id)
     orch.active_workflows[task_id]["stage_started_at"] = datetime.now(
-        timezone.utc
+        UTC
     ) - timedelta(seconds=999)
 
     await orch.check_stage_timeouts()

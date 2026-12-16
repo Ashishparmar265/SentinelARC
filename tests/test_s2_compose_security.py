@@ -1,6 +1,7 @@
 """Tests for S2: internal ports closed and Prometheus admin API removed."""
 
 from pathlib import Path
+
 import yaml
 
 

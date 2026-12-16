@@ -18,10 +18,10 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
+
 import requests
 
-from .async_base_agent import AsyncBaseAgent, get_scholarly_user_agent
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..protocols.acp_schema import (
     ACPMessage,
@@ -32,6 +32,7 @@ from ..protocols.acp_schema import (
     ValidationRequestPayload,
     ValidationResponsePayload,
 )
+from .async_base_agent import AsyncBaseAgent, get_scholarly_user_agent
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,7 @@ def _normalize_title_key(title: Any) -> str:
     return " ".join(re.sub(r"[^\w\s]", "", title.lower()).split())
 
 
-def extract_report_claims(report_content: str) -> List[Dict[str, Any]]:
+def extract_report_claims(report_content: str) -> list[dict[str, Any]]:
     """
     Split a synthesized markdown report into candidate claim sentences,
     identifying inline [Title](URL) citations on each sentence.
@@ -61,11 +62,11 @@ def extract_report_claims(report_content: str) -> List[Dict[str, Any]]:
     if not report_content or not report_content.strip():
         return []
 
-    claims: List[Dict[str, Any]] = []
+    claims: list[dict[str, Any]] = []
     in_code_block = False
 
     # Protect markdown links from sentence splitting inside URLs or titles containing punctuation
-    link_placeholders: Dict[str, Tuple[str, str]] = {}
+    link_placeholders: dict[str, tuple[str, str]] = {}
 
     def _protect_links(line: str) -> str:
         def _repl(match: re.Match) -> str:
@@ -81,7 +82,7 @@ def extract_report_claims(report_content: str) -> List[Dict[str, Any]]:
             restored = restored.replace(token, f"[{title}]({url})")
         return restored
 
-    prose_lines: List[str] = []
+    prose_lines: list[str] = []
     for raw_line in report_content.splitlines():
         stripped = raw_line.strip()
         if stripped.startswith("```"):
@@ -132,7 +133,7 @@ def extract_report_claims(report_content: str) -> List[Dict[str, Any]]:
     return claims
 
 
-def build_grounding_banner(grounding_results: Optional[Dict[str, Any]]) -> str:
+def build_grounding_banner(grounding_results: dict[str, Any] | None) -> str:
     """Build the Report Grounding Check markdown banner from grounding_check_results."""
     if not grounding_results or not isinstance(grounding_results, dict):
         return (
@@ -159,9 +160,11 @@ def build_grounding_banner(grounding_results: Optional[Dict[str, Any]]) -> str:
         return (
             "> [!NOTE]\n"
             "> ### 🛡️ Report Grounding Check\n"
-            "> - **Grounding Status:** ⚪ **UNVERIFIED** — *No cited claims could be checked against retrieved source text.*\n"
+            "> - **Grounding Status:** ⚪ **UNVERIFIED** — "
+            "*No cited claims could be checked against retrieved source text.*\n"
             "> - **Grounding Confidence:** **Unverified** (0 cited claims verified)\n"
-            f"> - **Claim Verdicts:** **{supported} supported** | **{unsupported} unsupported** | **{contradicted} contradicted** "
+            f"> - **Claim Verdicts:** **{supported} supported** | "
+            f"**{unsupported} unsupported** | **{contradicted} contradicted** "
             f"({neutral} neutral; {checked}/{total} claims checked)\n\n"
         )
 
@@ -176,9 +179,11 @@ def build_grounding_banner(grounding_results: Optional[Dict[str, Any]]) -> str:
     lines = [
         "> [!NOTE]",
         "> ### 🛡️ Report Grounding Check",
-        f"> - **Grounding Status:** {icon} **{status}** — *Each cited sentence checked via NLI against its cited source text.*",
+        f"> - **Grounding Status:** {icon} **{status}** — "
+        "*Each cited sentence checked via NLI against its cited source text.*",
         f"> - **Grounding Confidence:** **{conf_pct}%** ({checked} cited claim(s) evaluated via NLI)",
-        f"> - **Claim Verdicts:** **{supported} supported** | **{unsupported} unsupported** | **{contradicted} contradicted** "
+        f"> - **Claim Verdicts:** **{supported} supported** | "
+        f"**{unsupported} unsupported** | **{contradicted} contradicted** "
         f"({neutral} neutral; {checked}/{total} claims checked)",
     ]
 
@@ -214,7 +219,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
     against cited source texts and Crossref DOI metadata.
     """
 
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+    def __init__(self, agent_id: str, message_bus, mcp_servers: dict[str, str] | None = None):
         super().__init__(agent_id, message_bus, mcp_servers or {})
         self.orchestrator_id = "orchestrator"
         self._init_fact_cache()
@@ -245,13 +250,14 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         except Exception as e:
             logger.warning(f"[{self.agent_id}] Could not initialize fact_check_cache table: {e}")
 
-    def _check_fact_cache(self, claim_hash: str) -> Optional[Dict[str, Any]]:
+    def _check_fact_cache(self, claim_hash: str) -> dict[str, Any] | None:
         """Look up existing verification in SQLite cache enforcing TTL."""
         try:
             with closing(sqlite3.connect(get_sqlite_path(), timeout=5.0)) as conn, conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at FROM fact_check_cache WHERE claim_hash = ?",
+                    "SELECT nli_verdict, nli_confidence, numerical_match, grounding_quote, "
+                    "epistemic_score, reasoning, cached_at FROM fact_check_cache WHERE claim_hash = ?",
                     (claim_hash,),
                 )
                 row = cursor.fetchone()
@@ -272,7 +278,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
             logger.debug(f"[{self.agent_id}] Cache lookup error: {e}")
         return None
 
-    def _save_fact_cache(self, claim_hash: str, claim: str, premise: str, res: Dict[str, Any]):
+    def _save_fact_cache(self, claim_hash: str, claim: str, premise: str, res: dict[str, Any]):
         """Save verified non-fallback claim result to SQLite cache."""
         if not res or res.get("is_fallback") or not res.get("nli_verdict"):
             return
@@ -280,7 +286,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
             with closing(sqlite3.connect(get_sqlite_path(), timeout=5.0)) as conn, conn:
                 conn.execute(
                     """INSERT OR REPLACE INTO fact_check_cache
-                       (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence, numerical_match, grounding_quote, epistemic_score, reasoning, cached_at)
+                       (claim_hash, claim, premise_snippet, nli_verdict, nli_confidence,
+                        numerical_match, grounding_quote, epistemic_score, reasoning, cached_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         claim_hash,
@@ -370,10 +377,12 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
             logger.error(f"[{self.agent_id}] Error handling validation request: {e}")
 
     @staticmethod
-    def _build_source_lookup(sources: List[Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    def _build_source_lookup(
+        sources: list[dict[str, Any]],
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
         """Build URL and title lookup maps from extracted/search sources."""
-        by_url: Dict[str, Dict[str, Any]] = {}
-        by_title: Dict[str, Dict[str, Any]] = {}
+        by_url: dict[str, dict[str, Any]] = {}
+        by_title: dict[str, dict[str, Any]] = {}
 
         for src in sources or []:
             if not isinstance(src, dict):
@@ -399,10 +408,10 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         return by_url, by_title
 
     @staticmethod
-    def _get_source_premise_text(source: Dict[str, Any]) -> str:
+    def _get_source_premise_text(source: dict[str, Any]) -> str:
         """Select the most informative source text available for grounding NLI."""
         sections = source.get("sections") or {}
-        parts: List[str] = []
+        parts: list[str] = []
         if sections.get("results"):
             parts.append(sections["results"][:1000])
         if sections.get("abstract"):
@@ -414,7 +423,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         combined = "\n".join(parts).strip()
         return combined[:1800]
 
-    async def _perform_grounding_check(self, task_data: Dict[str, Any]):
+    async def _perform_grounding_check(self, task_data: dict[str, Any]):
         """
         Check synthesized report claims against the sources they cite.
         Uncited claims are marked 'unsupported'; cited claims are checked via NLI against their cited source.
@@ -427,7 +436,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         await self._send_status_update("grounding_check_started", 10.0, task_id)
 
         # Verify DOIs via Crossref for metadata completeness
-        doi_verification_map: Dict[str, bool] = {}
+        doi_verification_map: dict[str, bool] = {}
         for s in sources[:8]:
             doi = s.get("doi") if isinstance(s, dict) else None
             if doi and re.match(r"^10\.\d{4,9}/", doi.strip()):
@@ -437,8 +446,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         claims = extract_report_claims(report_content)
         by_url, by_title = self._build_source_lookup(sources)
 
-        cited_tasks_meta: List[Tuple[int, Dict[str, Any], str, str, Dict[str, Any], str]] = []
-        claim_verdicts: List[Optional[Dict[str, Any]]] = [None] * len(claims)
+        cited_tasks_meta: list[tuple[int, dict[str, Any], str, str, dict[str, Any], str]] = []
+        claim_verdicts: list[dict[str, Any] | None] = [None] * len(claims)
 
         nli_scheduled = 0
         for idx, item in enumerate(claims):
@@ -562,7 +571,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         numerical_verified_count = sum(1 for v in checked_items if v.get("numerical_match"))
 
         if checked_count == 0:
-            overall_confidence: Optional[float] = None
+            overall_confidence: float | None = None
             grounding_status = "UNVERIFIED"
         else:
             avg_score = sum(float(v["nli_confidence"]) for v in checked_items) / checked_count
@@ -589,7 +598,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
             "grounding_status": grounding_status,
         }
 
-        grounding_data: Dict[str, Any] = {
+        grounding_data: dict[str, Any] = {
             "claims_processed": final_verdicts,
             "doi_verifications": [
                 {"doi": d, "status": "verified_crossref"} for d, ok in doi_verification_map.items() if ok
@@ -636,8 +645,8 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         self,
         premise: str,
         hypothesis: str,
-        benchmarks: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
+        benchmarks: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """
         Grounded Natural Language Inference (NLI) & quantitative number check.
         Classifies Claim (Hypothesis) against Cited Source Text (Premise) into
@@ -676,7 +685,10 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
                     response = await client.chat.completions.create(
                         model=model_name,
                         messages=[
-                            {"role": "system", "content": "You are a precise, objective scientific NLI grounding checker."},
+                            {
+                                "role": "system",
+                                "content": "You are a precise, objective scientific NLI grounding checker.",
+                            },
                             {"role": "user", "content": prompt},
                         ],
                         temperature=0.05,
@@ -687,7 +699,10 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
                     verdict = "NEUTRAL"
                     if "NLI_VERDICT: ENTAILMENT" in res_text.upper() or "VERDICT: ENTAILMENT" in res_text.upper():
                         verdict = "ENTAILMENT"
-                    elif "NLI_VERDICT: CONTRADICTION" in res_text.upper() or "VERDICT: CONTRADICTION" in res_text.upper():
+                    elif (
+                        "NLI_VERDICT: CONTRADICTION" in res_text.upper()
+                        or "VERDICT: CONTRADICTION" in res_text.upper()
+                    ):
                         verdict = "CONTRADICTION"
 
                     confidence = 0.85
@@ -748,7 +763,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         self,
         hypothesis: str,
         premise: str,
-        benchmarks: Optional[List[Dict[str, Any]]] = None,
+        benchmarks: list[dict[str, Any]] | None = None,
         llm_match: bool = True,
     ) -> bool:
         """Check that numerical figures in the claim appear in the cited source text or its benchmarks."""
@@ -786,7 +801,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
             return 0.5
         return len(h_words.intersection(p_words)) / len(h_words)
 
-    async def _send_status_update(self, status: str, progress: Optional[float] = None, task_id: Optional[str] = None):
+    async def _send_status_update(self, status: str, progress: float | None = None, task_id: str | None = None):
         """Send status update to orchestrator."""
         status_message = self.create_message(
             receiver_id=self.orchestrator_id,
@@ -799,11 +814,11 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         )
         await self.send_message(status_message)
 
-    async def _send_error_status(self, error_message: str, task_id: Optional[str] = None):
+    async def _send_error_status(self, error_message: str, task_id: str | None = None):
         """Send error status to orchestrator."""
         await self._send_status_update(f"grounding_check_failed: {error_message}", 0.0, task_id)
 
-    def get_capabilities(self) -> Dict[str, Any]:
+    def get_capabilities(self) -> dict[str, Any]:
         """Return agent capabilities."""
         return {
             "agent_type": "fact_checker_agent",

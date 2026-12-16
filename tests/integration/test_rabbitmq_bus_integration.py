@@ -2,9 +2,9 @@
 
 import asyncio
 import os
-import pytest
 
 import aio_pika
+import pytest
 
 from src.message_bus.rabbitmq_bus import RabbitMQBus
 from src.protocols.acp_schema import ACPMessage, ACPMsgType, LogBroadcastPayload, TaskAssignPayload

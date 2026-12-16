@@ -2,17 +2,17 @@ import logging
 import os
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
-from typing import Any, List, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 try:
     import passlib.hash
     HAS_PASSLIB = True
 except ImportError:
     HAS_PASSLIB = False
-from sqlalchemy import create_engine, Column, Integer, String, Text, ForeignKey, DateTime, Boolean
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, create_engine
 from sqlalchemy.engine import make_url
-from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from sqlalchemy.sql import func
 
 logger = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 def utc_timestamp_str() -> str:
     """Return current UTC time as ISO-8601 string (respects freezegun in tests)."""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def get_cache_ttl_hours(env_var: str, default: float = 24.0) -> float:
@@ -44,8 +44,8 @@ def is_cache_fresh(ts_value: Any, ttl_hours: float) -> bool:
         except ValueError:
             return False
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    age_seconds = (datetime.now(timezone.utc) - parsed).total_seconds()
+        parsed = parsed.replace(tzinfo=UTC)
+    age_seconds = (datetime.now(UTC) - parsed).total_seconds()
     return 0 <= age_seconds <= ttl_hours * 3600.0
 
 
@@ -72,8 +72,8 @@ def get_sqlite_path() -> str:
 
 
 def migrate_legacy_db_if_needed(
-    target_path: Optional[str] = None,
-    legacy_paths: Optional[List[str]] = None,
+    target_path: str | None = None,
+    legacy_paths: list[str] | None = None,
 ) -> bool:
     """Copy legacy output/sentinelarc.db to the new data/ path once if target is missing."""
     target = target_path or get_sqlite_path()
@@ -117,13 +117,14 @@ class User(Base):
     username = Column(String(50), unique=True, index=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    
+
     reports = relationship("Report", back_populates="owner", cascade="all, delete-orphan")
     sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
 
     def verify_password(self, password: str) -> bool:
         # Pre-hash with SHA256 and Base64 encode to stay under bcrypt's 72-byte limit
-        import hashlib, base64
+        import base64
+        import hashlib
         pwd_hash = hashlib.sha256(password.encode("utf-8")).digest()
         b64_pwd = base64.b64encode(pwd_hash).decode("utf-8")
         if HAS_PASSLIB:
@@ -133,7 +134,8 @@ class User(Base):
     @staticmethod
     def hash_password(password: str) -> str:
         # Pre-hash with SHA256 and Base64 encode to stay under bcrypt's 72-byte limit
-        import hashlib, base64
+        import base64
+        import hashlib
         if not HAS_PASSLIB:
             raise RuntimeError("passlib is required to hash passwords; refusing to store insecure fallback.")
         pwd_hash = hashlib.sha256(password.encode("utf-8")).digest()
@@ -187,8 +189,13 @@ class Workflow(Base):
     extracted_content_json = Column(Text, nullable=True)
     synthesis_report_json = Column(Text, nullable=True)
     grounding_results_json = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=func.now())
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        server_default=func.now(),
+    )
 
 class Report(Base):
     __tablename__ = "reports"
@@ -201,7 +208,7 @@ class Report(Base):
     meta_file_path = Column(String(500), nullable=True)
     format = Column(String(20), nullable=True, default="markdown")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    
+
     owner = relationship("User", back_populates="reports")
 
 def init_db():

@@ -9,11 +9,11 @@ import asyncio
 import logging
 import os
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional, Any
+from typing import Any
 
 # Prometheus monitoring
 try:
-    from prometheus_client import Counter, start_http_server, generate_latest, CONTENT_TYPE_LATEST
+    from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest, start_http_server
     HAS_PROMETHEUS = True
 except ImportError:
     HAS_PROMETHEUS = False
@@ -61,17 +61,17 @@ TASKS_PROCESSED = Counter(
 class AsyncBaseAgent(ABC):
     """
     Abstract base class for asynchronous agents.
-    
+
     Provides:
     - Async message handling via RabbitMQ
     - Graceful lifecycle management
     - Error handling and recovery
     """
-    
-    def __init__(self, agent_id: str, message_bus: RabbitMQBus, mcp_servers: Optional[Dict[str, str]] = None):
+
+    def __init__(self, agent_id: str, message_bus: RabbitMQBus, mcp_servers: dict[str, str] | None = None):
         """
         Initialize the async base agent.
-        
+
         Args:
             agent_id: Unique identifier for this agent
             message_bus: RabbitMQ message bus for communication
@@ -80,21 +80,21 @@ class AsyncBaseAgent(ABC):
         self.agent_id = agent_id
         self.message_bus = message_bus
         self.mcp_servers = mcp_servers or {}
-        
+
         # Agent state
         self.running = False
-        self.tasks: List[asyncio.Task] = []
-        
+        self.tasks: list[asyncio.Task] = []
+
         logger.info(f"[{self.agent_id}] Async agent initialized")
-    
+
     async def start(self):
         """Start the agent and register message subscriptions."""
         try:
             self.running = True
-            
+
             # Subscribe to direct messages
             await self.message_bus.subscribe_agent(self.agent_id, self.handle_message)
-            
+
             # Subscribe to topics if agent supports it
             if hasattr(self, 'subscribed_topics'):
                 for topic in self.subscribed_topics:
@@ -104,39 +104,39 @@ class AsyncBaseAgent(ABC):
                         )
                     except TypeError:
                         await self.message_bus.subscribe_topic(topic, self.handle_message)
-            
+
             # Start agent main loop
             loop_task = asyncio.create_task(self._agent_loop())
             self.tasks.append(loop_task)
-            
+
             logger.info(f"[{self.agent_id}] Agent started successfully")
-            
+
         except Exception as e:
             logger.error(f"[{self.agent_id}] Failed to start agent: {e}")
             await self.stop()
             raise
-    
+
     async def stop(self):
         """Gracefully stop the agent."""
         self.running = False
-        
+
         # Cancel all tasks
         for task in self.tasks:
             if not task.done():
                 task.cancel()
-        
+
         # Wait for tasks to complete
         if self.tasks:
             await asyncio.gather(*self.tasks, return_exceptions=True)
-        
+
         # Unsubscribe from messages
         try:
             await self.message_bus.unsubscribe_agent(self.agent_id)
         except Exception as e:
             logger.warning(f"[{self.agent_id}] Error unsubscribing: {e}")
-            
+
         logger.info(f"[{self.agent_id}] Agent stopped")
-    
+
     async def _agent_loop(self):
         """Main agent processing loop."""
         while self.running:
@@ -148,12 +148,12 @@ class AsyncBaseAgent(ABC):
             except Exception as e:
                 logger.error(f"[{self.agent_id}] Error in agent loop: {e}")
                 await asyncio.sleep(5.0)  # Back off on error
-    
+
     @abstractmethod
     async def handle_message(self, message: ACPMessage):
         """
         Handle incoming ACP messages.
-        
+
         Args:
             message: Incoming ACP message to process
         """
@@ -164,18 +164,18 @@ class AsyncBaseAgent(ABC):
             task_type=task_type
         ).inc()
         pass
-    
-    async def periodic_task(self):
+
+    async def periodic_task(self):  # noqa: B027 - optional periodic hook for subclasses
         """
         Override for periodic agent tasks.
         Called every second while agent is running.
         """
-        pass
-    
+        return None
+
     async def send_message(self, message: ACPMessage):
         """
         Send ACP message via message bus.
-        
+
         Args:
             message: ACP message to send
         """
@@ -185,18 +185,18 @@ class AsyncBaseAgent(ABC):
         except Exception as e:
             logger.error(f"[{self.agent_id}] Failed to send message: {e}")
             raise
-    
-    def create_message(self, receiver_id: str = None, topic: str = None, 
-                      msg_type: ACPMsgType = None, payload: Dict = None) -> ACPMessage:
+
+    def create_message(self, receiver_id: str = None, topic: str = None,
+                      msg_type: ACPMsgType = None, payload: dict = None) -> ACPMessage:
         """
         Create an ACP message with sender ID populated.
-        
+
         Args:
             receiver_id: Target agent ID for direct messages
             topic: Topic name for broadcast messages
             msg_type: Type of message
             payload: Message payload
-            
+
         Returns:
             Constructed ACP message
         """
@@ -207,8 +207,8 @@ class AsyncBaseAgent(ABC):
             msg_type=msg_type,
             payload=payload or {}
         )
-    
-    def get_status(self) -> Dict[str, Any]:
+
+    def get_status(self) -> dict[str, Any]:
         """Get current agent status."""
         return {
             "agent_id": self.agent_id,
@@ -221,11 +221,11 @@ class TopicSubscriberMixin:
     """
     Mixin for agents that subscribe to topic broadcasts.
     """
-    
-    def __init__(self, subscribed_topics: List[str] = None):
+
+    def __init__(self, subscribed_topics: list[str] = None):
         """
         Initialize topic subscriber.
-        
+
         Args:
             subscribed_topics: List of topics to subscribe to
         """
@@ -241,16 +241,16 @@ def generate_task_id() -> str:
 async def start_metrics_server(port: int = 9090):
     """
     Start a FastAPI metrics server for Prometheus.
-    
+
     Args:
         port: Port to serve metrics on
     """
     if not os.getenv("METRICS_ENABLED", "false").lower() == "true":
         logger.info("Metrics disabled, skipping metrics server")
         return
-        
+
     app = FastAPI(title="Agent Metrics Server")
-    
+
     @app.get("/metrics", response_class=Response)
     async def metrics():
         """Prometheus metrics endpoint."""
@@ -258,15 +258,17 @@ async def start_metrics_server(port: int = 9090):
             content=generate_latest(),
             media_type=CONTENT_TYPE_LATEST
         )
-    
+
     @app.get("/health")
     async def health():
         """Health check for metrics server."""
         return {"status": "healthy", "service": "metrics-server"}
-    
+
     import uvicorn
-    config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info")
+    # Default 0.0.0.0 allows Prometheus to scrape across the internal compose network (port 9090 is not exposed).
+    metrics_host = os.getenv("METRICS_HOST", "127.0.0.1")
+    config = uvicorn.Config(app, host=metrics_host, port=port, log_level="info")
     server = uvicorn.Server(config)
-    
+
     logger.info(f"Starting metrics server on port {port}")
     await server.serve()

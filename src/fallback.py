@@ -1,6 +1,6 @@
 """Shared fallback report builder reused by SynthesisAgent and Orchestrator."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
 def _is_http_url(url: Any) -> bool:
@@ -12,19 +12,21 @@ def _is_http_url(url: Any) -> bool:
 
 def build_fallback_report(
     query: str,
-    sources: List[Dict[str, Any]],
-    reason: Optional[str] = None,
+    sources: list[dict[str, Any]],
+    reason: str | None = None,
 ) -> str:
     """Build a deterministic 5-part fallback literature survey from available sources."""
     notice = reason or "LLM synthesis endpoints temporarily reached capacity."
     lines = [
         f"# Research Synthesis: {query}\n\n",
         f"> ⚠️ **Notice:** {notice} Generated via SentinelARC Deterministic Academic Survey Fallback.\n",
-        "> - **Grounding Status:** ⚪ **UNVERIFIED** — *Fallback report compiled without synthesis or grounding check.*\n",
+        "> - **Grounding Status:** ⚪ **UNVERIFIED** — "
+        "*Fallback report compiled without synthesis or grounding check.*\n",
         "> - **Grounding Confidence:** **Unverified**\n",
         "> - **Claim Verdicts:** **0 supported** | **0 unsupported** | **0 contradicted**\n\n",
         "## 1. 📌 Executive Summary & Key Takeaways\n",
-        f"This fallback report compiles available evidence collected for **{query}** across indexed scholarly databases.\n\n",
+        f"This fallback report compiles available evidence collected for **{query}** "
+        "across indexed scholarly databases.\n\n",
         "## 2. 🏆 Landmark Papers & Core Foundations\n",
     ]
     anchors = [s for s in sources if s.get("is_anchor")]

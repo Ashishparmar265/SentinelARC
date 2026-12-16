@@ -8,9 +8,9 @@ import logging
 import os
 import secrets
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
-from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -18,17 +18,17 @@ from pydantic import BaseModel, Field, field_validator
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
-from src.database import SessionLocal, Workflow, init_db
 from src.agents.async_base_agent import generate_task_id
-from src.message_bus.rabbitmq_bus import RabbitMQBus
-from src.protocols.acp_schema import ACPMessage, ACPMsgType, TaskAssignPayload
-from src.agents.async_orchestrator import AsyncOrchestratorAgent
-from src.agents.async_search_agent import AsyncSearchAgent
 from src.agents.async_extraction_agent import AsyncExtractionAgent
 from src.agents.async_fact_checker_agent import AsyncFactCheckerAgent
-from src.agents.async_synthesis_agent import AsyncSynthesisAgent
 from src.agents.async_file_save_agent import AsyncFileSaveAgent
 from src.agents.async_logger_agent import AsyncLoggerAgent
+from src.agents.async_orchestrator import AsyncOrchestratorAgent
+from src.agents.async_search_agent import AsyncSearchAgent
+from src.agents.async_synthesis_agent import AsyncSynthesisAgent
+from src.database import SessionLocal, Workflow, init_db
+from src.message_bus.rabbitmq_bus import RabbitMQBus
+from src.protocols.acp_schema import ACPMessage, ACPMsgType, TaskAssignPayload
 
 # Initialize FastAPI
 app = FastAPI(title="SentinelARC API")
@@ -60,7 +60,7 @@ class ResearchRequest(BaseModel):
 class GeneralChatRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=4000)
     model: str = Field(..., min_length=1, max_length=128)
-    history: List[Dict[str, str]] = Field(default_factory=list, max_length=20)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=20)
     user_id: int
 
     @field_validator("query")
@@ -93,7 +93,7 @@ def get_allowed_chat_models() -> set[str]:
 
 
 async def verify_internal_key(
-    x_internal_key: Optional[str] = Header(default=None, alias="X-Internal-Key")
+    x_internal_key: str | None = Header(default=None, alias="X-Internal-Key")
 ) -> str:
     """Require X-Internal-Key header matching INTERNAL_API_KEY."""
     expected = os.getenv("INTERNAL_API_KEY", "").strip()
@@ -126,7 +126,7 @@ async def initialize_system():
     rabbitmq_url = os.getenv("RABBITMQ_URL", "").strip()
     if not rabbitmq_url:
         raise RuntimeError("RABBITMQ_URL environment variable must be set.")
-    mcp_servers: Dict[str, str] = {}
+    mcp_servers: dict[str, str] = {}
 
     try:
         logger.info("📡 Connecting to RabbitMQ (aio-pika)...")
@@ -164,12 +164,12 @@ async def startup_event():
 
     # Start initialization in the background
     asyncio.create_task(initialize_system())
-    
+
     if os.getenv("METRICS_ENABLED", "false").lower() == "true":
         from src.agents.async_base_agent import start_metrics_server
         asyncio.create_task(start_metrics_server(9090))
         logger.info("Prometheus metrics server task started on port 9090")
-    
+
 
 @app.get("/health")
 async def health():
@@ -194,8 +194,8 @@ def _int_env(name: str, default: int) -> int:
 
 def check_workflow_limits(
     user_id: int,
-    active_workflows: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> Optional[str]:
+    active_workflows: dict[str, dict[str, Any]] | None = None,
+) -> str | None:
     """
     Enforce per-user concurrent (default 1), per-user hourly (env), and global concurrent (default 3) limits.
     Returns a user-facing rejection message if blocked, else None.
@@ -205,16 +205,16 @@ def check_workflow_limits(
     max_global_concurrent = _int_env("MAX_CONCURRENT_WORKFLOWS", 3)
     stale_minutes = _int_env("STALE_WORKFLOW_MINUTES", 15)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     one_hour_ago = now - timedelta(hours=1)
     stale_cutoff = now - timedelta(minutes=stale_minutes)
 
-    def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    def _as_utc(dt: datetime | None) -> datetime | None:
         if dt is None:
             return None
-        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
-    active_by_id: Dict[str, int] = {}
+    active_by_id: dict[str, int] = {}
     if isinstance(active_workflows, dict):
         for tid, wf in active_workflows.items():
             if wf.get("status") == "in_progress":
@@ -260,11 +260,11 @@ def check_workflow_limits(
     return None
 
 
-def register_workflow_in_db(query: str, user_id: int, task_id: Optional[str] = None) -> str:
+def register_workflow_in_db(query: str, user_id: int, task_id: str | None = None) -> str:
     """Persist an initial in_progress workflow row in SQLite before dispatching to RabbitMQ."""
     if not task_id or task_id == "default_task":
         task_id = generate_task_id()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     db = SessionLocal()
     try:
         existing = db.query(Workflow).filter(Workflow.task_id == task_id).first()
@@ -337,7 +337,8 @@ async def start_research(
         )
         await bus.publish_message(msg)
         logger.info(
-            f"📥 Dispatched Research Request via RabbitMQ: {request.query} from User {request.user_id} (task_id: {task_id})"
+            f"📥 Dispatched Research Request via RabbitMQ: {request.query} "
+            f"from User {request.user_id} (task_id: {task_id})"
         )
 
     return {
@@ -374,9 +375,10 @@ async def general_chat(
             continue
         raw_role = item.get("role")
         raw_type = item.get("type")
-        if raw_role is not None and (not isinstance(raw_role, str) or raw_role.strip().lower() not in ("user", "assistant")):
+        allowed_hist = ("user", "assistant")
+        if raw_role is not None and (not isinstance(raw_role, str) or raw_role.strip().lower() not in allowed_hist):
             continue
-        if raw_type is not None and (not isinstance(raw_type, str) or raw_type.strip().lower() not in ("user", "assistant")):
+        if raw_type is not None and (not isinstance(raw_type, str) or raw_type.strip().lower() not in allowed_hist):
             continue
         role_val = raw_role if raw_role is not None else raw_type
         if not isinstance(role_val, str):

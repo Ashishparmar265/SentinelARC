@@ -3,7 +3,6 @@
 from src.fallback import build_fallback_report
 from src.quality import validate_report_quality
 
-
 GOOD_SOURCES = [
     {
         "title": "Attention Is All You Need",

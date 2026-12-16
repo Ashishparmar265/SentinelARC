@@ -1,6 +1,7 @@
 """Tests for B2 + A1 Path A: startup stale workflow cleanup, resume on restart, and limit ignoring."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
 from freezegun import freeze_time
 
 import async_main
@@ -9,7 +10,7 @@ from src.database import SessionLocal, Workflow
 
 
 async def test_orchestrator_start_fails_stale_orphans_and_resumes_fresh_workflows(fake_bus, temp_db):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     db = SessionLocal()
     db.add(Workflow(
         task_id="stale_orphan_1",
@@ -58,7 +59,7 @@ async def test_orchestrator_start_fails_stale_orphans_and_resumes_fresh_workflow
 
 def test_check_workflow_limits_ignores_stale_in_progress_rows(temp_db, monkeypatch):
     with freeze_time("2026-11-01 12:00:00") as frozen:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         db = SessionLocal()
         db.add(Workflow(
             task_id="stale_u9",

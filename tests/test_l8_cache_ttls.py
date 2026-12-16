@@ -2,13 +2,13 @@
 
 import re
 import sqlite3
-import pytest
+
 import responses
 from freezegun import freeze_time
 
-from src.agents.async_search_agent import AsyncSearchAgent
 from src.agents.async_extraction_agent import AsyncExtractionAgent
 from src.agents.async_fact_checker_agent import AsyncFactCheckerAgent
+from src.agents.async_search_agent import AsyncSearchAgent
 from src.agents.async_synthesis_agent import AsyncSynthesisAgent
 
 
@@ -43,7 +43,12 @@ async def test_search_does_not_cache_degraded_upstream_failure(fake_bus, mock_gr
             body="""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Partial Paper</title><summary>Abs</summary><id>http://arxiv.org/abs/1</id><published>2025-01-01T00:00:00Z</published></entry></feed>""",
             status=200,
         )
-        rsps.add(responses.GET, re.compile(r"https://eutils\.ncbi\.nlm\.nih\.gov/.*"), json={"esearchresult": {"idlist": []}}, status=200)
+        rsps.add(
+            responses.GET,
+            re.compile(r"https://eutils\.ncbi\.nlm\.nih\.gov/.*"),
+            json={"esearchresult": {"idlist": []}},
+            status=200,
+        )
 
         await agent._perform_multi_source_search({"query": "degraded query", "task_id": "t_deg"})
 

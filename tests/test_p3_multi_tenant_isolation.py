@@ -2,8 +2,8 @@
 
 import pytest
 
-from src.database import SessionLocal, Report, User
 import streamlit_app
+from src.database import Report, SessionLocal, User
 
 
 def _seed_two_users_with_reports(tmp_path):

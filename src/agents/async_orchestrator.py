@@ -7,21 +7,24 @@ Delegates heavy extraction, fact-checking, synthesis, and file persistence
 to specialized companion agents.
 """
 
-import asyncio
 import json
 import logging
 import os
 import re
-from typing import Dict, List, Any, Optional
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
-from .async_base_agent import AsyncBaseAgent, generate_task_id
 from ..database import SessionLocal, Workflow
 from ..fallback import build_fallback_report
 from ..protocols.acp_schema import (
-    ACPMessage, ACPMsgType, TaskAssignPayload, 
-    StatusUpdatePayload, DataSubmitPayload, LogBroadcastPayload
+    ACPMessage,
+    ACPMsgType,
+    DataSubmitPayload,
+    LogBroadcastPayload,
+    StatusUpdatePayload,
+    TaskAssignPayload,
 )
+from .async_base_agent import AsyncBaseAgent, generate_task_id
 
 logger = logging.getLogger(__name__)
 
@@ -47,13 +50,13 @@ def get_stage_timeout(stage: str) -> float:
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class AsyncOrchestratorAgent(AsyncBaseAgent):
     """
     Lean, high-level director for academic research workflows.
-    
+
     Coordinates the pipeline:
       Search Agent (Multi-Source + Citations)
          -> Extraction Agent (Batch + Open-Access Discovery)
@@ -61,18 +64,18 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
          -> Grounding Check Agent (Post-Synthesis Report Claim Verification)
          -> File Save Agent (Atomic Persistence + SQLite Registration)
     """
-    
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+
+    def __init__(self, agent_id: str, message_bus, mcp_servers: dict[str, str] | None = None):
         super().__init__(agent_id, message_bus, mcp_servers or {})
-        
+
         # Multi-tenant workflow store keyed by task_id
-        self.active_workflows: Dict[str, Dict[str, Any]] = {}
-        self.agent_status: Dict[str, str] = {}
-        
+        self.active_workflows: dict[str, dict[str, Any]] = {}
+        self.agent_status: dict[str, str] = {}
+
         logger.info(f"[{self.agent_id}] Async Orchestrator initialized (Lean Stateless State Machine)")
 
     @staticmethod
-    def _json_loads_safe(raw: Optional[str], default: Any):
+    def _json_loads_safe(raw: str | None, default: Any):
         if not raw:
             return default
         try:
@@ -81,7 +84,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             return default
 
     @classmethod
-    def _row_to_workflow(cls, row: Workflow) -> Dict[str, Any]:
+    def _row_to_workflow(cls, row: Workflow) -> dict[str, Any]:
         return {
             "task_id": row.task_id,
             "user_id": row.user_id,
@@ -100,7 +103,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             "updated_at": row.updated_at,
         }
 
-    def _load_workflow_from_db(self, task_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    def _load_workflow_from_db(self, task_id: str | None) -> dict[str, Any] | None:
         if not task_id:
             return None
         db = SessionLocal()
@@ -128,7 +131,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         finally:
             db.close()
 
-    def recover_interrupted_workflows(self, stale_minutes: Optional[int] = None) -> int:
+    def recover_interrupted_workflows(self, stale_minutes: int | None = None) -> int:
         """
         On startup, fail stale orphaned in_progress workflows older than STALE_WORKFLOW_MINUTES
         and reload recent in_progress workflows from SQLite so worker restarts resume cleanly.
@@ -149,7 +152,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             for row in orphans:
                 ts = row.updated_at or row.created_at
                 if ts is not None and ts.tzinfo is None:
-                    ts = ts.replace(tzinfo=timezone.utc)
+                    ts = ts.replace(tzinfo=UTC)
                 if ts is not None and ts < cutoff:
                     row.status = "failed"
                     row.error = "Interrupted by server restart"
@@ -161,7 +164,8 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             if updated:
                 db.commit()
                 logger.warning(
-                    f"[{self.agent_id}] Marked {updated} stale orphaned in_progress workflow(s) as failed after restart."
+                    f"[{self.agent_id}] Marked {updated} stale orphaned in_progress "
+                    "workflow(s) as failed after restart."
                 )
             if resumed:
                 logger.info(
@@ -178,7 +182,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         self.recover_interrupted_workflows()
         await super().start()
 
-    def _latest_workflow(self) -> Dict[str, Any]:
+    def _latest_workflow(self) -> dict[str, Any]:
         """Return the most recently created workflow, or an empty template."""
         if self.active_workflows:
             return list(self.active_workflows.values())[-1]
@@ -209,19 +213,19 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         return self._latest_workflow().get("user_id", 0)
 
     @property
-    def search_results(self) -> List:
+    def search_results(self) -> list:
         return self._latest_workflow().get("search_results", [])
 
     @property
-    def extracted_content(self) -> List:
+    def extracted_content(self) -> list:
         return self._latest_workflow().get("extracted_content", [])
 
     @property
-    def synthesis_report(self) -> Dict:
+    def synthesis_report(self) -> dict:
         return self._latest_workflow().get("synthesis_report", {})
 
     @property
-    def fact_check_results(self) -> Dict:
+    def fact_check_results(self) -> dict:
         return self._latest_workflow().get("fact_check_results", {})
 
     @property
@@ -229,15 +233,15 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         return self._latest_workflow().get("search_retries", 0)
 
     @property
-    def workflow_start_time(self) -> Optional[datetime]:
+    def workflow_start_time(self) -> datetime | None:
         return self._latest_workflow().get("start_time")
 
     def _get_workflow(
         self,
-        task_id: Optional[str],
+        task_id: str | None,
         context: str = "message",
         require_in_progress: bool = False,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Look up an active workflow in memory or SQLite; ignore if missing or non-in_progress."""
         if not task_id:
             logger.warning(
@@ -274,7 +278,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
                 ts = wf.get("updated_at") or wf.get("start_time")
                 if ts is not None:
                     if ts.tzinfo is None:
-                        ts = ts.replace(tzinfo=timezone.utc)
+                        ts = ts.replace(tzinfo=UTC)
                     if ts <= one_hour_ago:
                         self.active_workflows.pop(k, None)
 
@@ -287,7 +291,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             for k in terminal_keys[: len(self.active_workflows) - max_workflows]:
                 self.active_workflows.pop(k, None)
 
-    def _persist_workflow(self, workflow: Dict[str, Any]):
+    def _persist_workflow(self, workflow: dict[str, Any]):
         """Persist full workflow state, stage, results, and error to SQLite workflows table."""
         try:
             db = SessionLocal()
@@ -336,7 +340,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         except Exception as e:
             logger.warning(f"[{self.agent_id}] Failed to persist workflow {workflow.get('task_id')}: {e}")
 
-    def _set_stage(self, workflow: Dict[str, Any], stage: str):
+    def _set_stage(self, workflow: dict[str, Any], stage: str):
         now = _utcnow()
         workflow["stage"] = stage
         workflow["stage_started_at"] = now
@@ -348,7 +352,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         await self.check_stage_timeouts()
         self._prune_old_workflows()
 
-    def _is_task_cancelled(self, task_id: Optional[str]) -> bool:
+    def _is_task_cancelled(self, task_id: str | None) -> bool:
         """Return True if task_id was cancelled in memory or in the persisted workflows table."""
         if not task_id:
             return False
@@ -380,7 +384,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             stage = workflow.get("stage", "search")
             started_at = workflow.get("stage_started_at") or workflow.get("start_time") or now
             if started_at.tzinfo is None:
-                started_at = started_at.replace(tzinfo=timezone.utc)
+                started_at = started_at.replace(tzinfo=UTC)
             timeout = get_stage_timeout(stage)
             elapsed = (now - started_at).total_seconds()
             if elapsed > timeout:
@@ -390,7 +394,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
 
     async def _terminate_with_fallback(
         self,
-        workflow: Dict[str, Any],
+        workflow: dict[str, Any],
         status: str,
         reason: str,
         from_file_save_failure: bool = False,
@@ -424,8 +428,8 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             uid = workflow.get("user_id", 0)
             if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0:
                 try:
-                    from pathlib import Path
                     import uuid as _uuid
+                    from pathlib import Path
                     ts = now.strftime("%Y%m%d_%H%M%S")
                     fb_dir = Path("output/reports") / str(uid)
                     fb_dir.mkdir(parents=True, exist_ok=True)
@@ -475,8 +479,8 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
                 logger.warning(f"[{self.agent_id}] Unhandled message type: {message.msg_type.value}")
         except Exception as e:
             logger.error(f"[{self.agent_id}] Error handling message: {e}", exc_info=True)
-    
-    def register_workflow(self, query: str, user_id: int, task_id: Optional[str] = None) -> str:
+
+    def register_workflow(self, query: str, user_id: int, task_id: str | None = None) -> str:
         """Synchronously register a new workflow in memory and SQLite before background execution."""
         if not task_id or task_id == "default_task":
             task_id = generate_task_id()
@@ -504,7 +508,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         self._prune_old_workflows()
         return task_id
 
-    async def start_research(self, query: str, user_id: int, task_id: Optional[str] = None):
+    async def start_research(self, query: str, user_id: int, task_id: str | None = None):
         """
         Initiate an academic research workflow.
         """
@@ -520,10 +524,10 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
 
         logger.info(f"[{self.agent_id}] 🚀 Starting Research Pipeline (Task: {task_id}, User: {user_id}): '{query}'")
         await self._broadcast_log("INFO", f"Research workflow initiated (Task: {task_id}): '{query}'")
-        
+
         # Step 1: Dispatch multi-source search to Search Agent
         await self._assign_search_task(query, user_id, task_id)
-    
+
     async def _assign_search_task(self, query: str, user_id: int, task_id: str, strategy: str = "standard"):
         """Assign academic search task to SearchAgent."""
         task_data = {
@@ -533,7 +537,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             "strategy": strategy,
             "max_results": 10
         }
-        
+
         search_message = self.create_message(
             receiver_id="search_agent",
             msg_type=ACPMsgType.TASK_ASSIGN,
@@ -545,7 +549,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         )
         await self.send_message(search_message)
         logger.info(f"[{self.agent_id}] Dispatched search task (Task: {task_id}) for: '{query}'")
-    
+
     async def _handle_status_update(self, message: ACPMessage):
         """Process status updates from worker agents."""
         payload = StatusUpdatePayload(**message.payload)
@@ -554,13 +558,13 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         if self._is_task_cancelled(task_id):
             logger.info(f"[{self.agent_id}] Dropping status update for cancelled task {task_id}")
             return
-        
+
         self.agent_status[sender_id] = payload.status
         logger.info(f"[{self.agent_id}] Status from {sender_id} (Task: {task_id}): {payload.status}")
-        
+
         if "failed" in payload.status.lower():
             await self._handle_agent_failure(sender_id, payload.status, task_id)
-    
+
     async def _handle_data_submission(self, message: ACPMessage):
         """Route worker data submissions based on task_id and data_type."""
         payload = DataSubmitPayload(**message.payload)
@@ -569,9 +573,9 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         if self._is_task_cancelled(task_id):
             logger.info(f"[{self.agent_id}] Dropping '{payload.data_type}' for cancelled task {task_id}")
             return
-        
+
         logger.info(f"[{self.agent_id}] Received '{payload.data_type}' from {sender_id} (Task: {task_id})")
-        
+
         if payload.data_type == "search_results":
             await self._handle_search_results(payload, sender_id, task_id)
         elif payload.data_type in ["extracted_content_batch", "extracted_content"]:
@@ -584,7 +588,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             await self._handle_file_save_result(payload, sender_id, task_id)
         else:
             logger.warning(f"[{self.agent_id}] Unhandled data type: {payload.data_type}")
-    
+
     @staticmethod
     def _normalize_doi(doi: Any) -> str:
         if not doi or not isinstance(doi, str):
@@ -602,11 +606,11 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
     @classmethod
     def _merge_and_dedupe_papers(
         cls,
-        existing: List[Dict[str, Any]],
-        incoming: List[Dict[str, Any]],
-    ) -> List[Dict[str, Any]]:
+        existing: list[dict[str, Any]],
+        incoming: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         """Merge search rounds and dedupe by normalized DOI, falling back to normalized title."""
-        merged: List[Dict[str, Any]] = []
+        merged: list[dict[str, Any]] = []
         seen_dois: set[str] = set()
         seen_titles: set[str] = set()
 
@@ -630,7 +634,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
 
         return merged
 
-    async def _handle_search_results(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
+    async def _handle_search_results(self, payload: DataSubmitPayload, sender_id: str, task_id: str | None):
         """Forward search candidates directly to Extraction Agent in a single batch."""
         workflow = self._get_workflow(task_id, "search_results", require_in_progress=True)
         if workflow is None:
@@ -642,14 +646,17 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         workflow["search_results"] = merged_results
         workflow["updated_at"] = _utcnow()
         self._persist_workflow(workflow)
-        
+
         logger.info(
             f"[{self.agent_id}] Task {workflow['task_id']}: Acquired {len(results)} candidates "
             f"({len(merged_results)} unique merged)."
         )
-        
+
         if not merged_results:
-            logger.warning(f"[{self.agent_id}] Task {workflow['task_id']}: No papers found; proceeding directly to synthesis.")
+            logger.warning(
+                f"[{self.agent_id}] Task {workflow['task_id']}: No papers found; "
+                "proceeding directly to synthesis."
+            )
             await self._assign_synthesis_task(workflow["task_id"])
             return
 
@@ -660,7 +667,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             "task_id": workflow["task_id"],
             "query": workflow["query"]
         }
-        
+
         extraction_msg = self.create_message(
             receiver_id="extraction_agent",
             msg_type=ACPMsgType.TASK_ASSIGN,
@@ -671,23 +678,29 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             ).model_dump()
         )
         await self.send_message(extraction_msg)
-        logger.info(f"[{self.agent_id}] Delegated batch extraction for {len(batch_task_data['items'])} papers to ExtractionAgent.")
+        logger.info(
+            f"[{self.agent_id}] Delegated batch extraction for "
+            f"{len(batch_task_data['items'])} papers to ExtractionAgent."
+        )
 
-    async def _handle_extracted_batch(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
+    async def _handle_extracted_batch(self, payload: DataSubmitPayload, sender_id: str, task_id: str | None):
         """Forward extracted documents directly to Synthesis Agent."""
         workflow = self._get_workflow(task_id, "extracted_batch", require_in_progress=True)
         if workflow is None:
             return
         data = payload.data
-        
+
         if payload.data_type == "extracted_content_batch":
             extracted_items = data.get("items", [])
         else:
             extracted_items = [data]
-            
+
         workflow["extracted_content"] = extracted_items
         self._persist_workflow(workflow)
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Extraction complete ({len(extracted_items)} sources). Dispatching synthesis...")
+        logger.info(
+            f"[{self.agent_id}] Task {workflow['task_id']}: "
+            f"Extraction complete ({len(extracted_items)} sources). Dispatching synthesis..."
+        )
         await self._assign_synthesis_task(workflow["task_id"])
 
     async def _assign_synthesis_task(self, task_id: str):
@@ -702,7 +715,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             "extracted_content": workflow["extracted_content"],
             "task_id": task_id
         }
-        
+
         synthesis_message = self.create_message(
             receiver_id="synthesis_agent",
             msg_type=ACPMsgType.TASK_ASSIGN,
@@ -714,7 +727,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         )
         await self.send_message(synthesis_message)
 
-    async def _handle_synthesis_report(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
+    async def _handle_synthesis_report(self, payload: DataSubmitPayload, sender_id: str, task_id: str | None):
         """Forward synthesized report to FactCheckerAgent for post-synthesis Report Grounding Check."""
         workflow = self._get_workflow(task_id, "synthesis_report", require_in_progress=True)
         if workflow is None:
@@ -722,9 +735,12 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         report_data = payload.data
         workflow["synthesis_report"] = report_data
         self._set_stage(workflow, "grounding_check")
-        
+
         word_count = report_data.get("word_count", 0)
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Synthesis received ({word_count} words). Dispatching grounding check...")
+        logger.info(
+            f"[{self.agent_id}] Task {workflow['task_id']}: "
+            f"Synthesis received ({word_count} words). Dispatching grounding check..."
+        )
 
         sources = workflow.get("extracted_content", []) or workflow.get("search_results", [])
         grounding_msg = self.create_message(
@@ -743,7 +759,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         )
         await self.send_message(grounding_msg)
 
-    async def _handle_grounding_check_results(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
+    async def _handle_grounding_check_results(self, payload: DataSubmitPayload, sender_id: str, task_id: str | None):
         """Attach Report Grounding Check banner/verdicts and forward report to FileSaveAgent."""
         workflow = self._get_workflow(task_id, "grounding_check_results", require_in_progress=True)
         if workflow is None:
@@ -759,7 +775,10 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         self._persist_workflow(workflow)
 
         conf_display = f"{overall_confidence:.2f}" if overall_confidence is not None else "unverified (None)"
-        logger.info(f"[{self.agent_id}] Task {workflow['task_id']}: Grounding check confidence: {conf_display}. Dispatching file save...")
+        logger.info(
+            f"[{self.agent_id}] Task {workflow['task_id']}: "
+            f"Grounding check confidence: {conf_display}. Dispatching file save..."
+        )
 
         self._set_stage(workflow, "save")
         report_content = (workflow.get("synthesis_report") or {}).get("report_content", "")
@@ -781,7 +800,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         )
         await self.send_message(save_msg)
 
-    async def _handle_file_save_result(self, payload: DataSubmitPayload, sender_id: str, task_id: Optional[str]):
+    async def _handle_file_save_result(self, payload: DataSubmitPayload, sender_id: str, task_id: str | None):
         """Finalize workflow upon report persistence."""
         workflow = self._get_workflow(task_id, "file_save_result")
         if workflow is None:
@@ -794,12 +813,15 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
             return
         await self._broadcast_workflow_completion(workflow["task_id"])
 
-    async def _handle_agent_failure(self, agent_id: str, error_status: str, task_id: Optional[str] = None):
+    async def _handle_agent_failure(self, agent_id: str, error_status: str, task_id: str | None = None):
         """Handle agent failures gracefully at any stage to ensure workflows never hang."""
         workflow = self._get_workflow(task_id, f"agent_failure:{agent_id}")
         if workflow is None:
             return
-        logger.warning(f"[{self.agent_id}] Failure notification: {agent_id} on task {workflow['task_id']} ({error_status})")
+        logger.warning(
+            f"[{self.agent_id}] Failure notification: {agent_id} "
+            f"on task {workflow['task_id']} ({error_status})"
+        )
         if workflow.get("status") in ("failed", "timed_out", "cancelled") and workflow.get("fallback_dispatched"):
             return
 
@@ -834,12 +856,12 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         workflow["stage"] = "completed"
         workflow["updated_at"] = _utcnow()
         self._persist_workflow(workflow)
-        
+
         start_time = workflow.get("start_time")
         if start_time and start_time.tzinfo is None:
-            start_time = start_time.replace(tzinfo=timezone.utc)
+            start_time = start_time.replace(tzinfo=UTC)
         duration_str = str(_utcnow() - start_time).split('.')[0] if start_time else "unknown"
-        
+
         completion_message = (
             f"Research workflow completed! "
             f"Task: {task_id} | "
@@ -851,7 +873,7 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
         await self._broadcast_log("INFO", completion_message)
         logger.info(f"[{self.agent_id}] 🏁 {completion_message}")
 
-    def get_workflow_status(self, task_id: Optional[str] = None) -> Dict[str, Any]:
+    def get_workflow_status(self, task_id: str | None = None) -> dict[str, Any]:
         """Get current workflow status and metrics without mutating active_workflows."""
         if task_id is not None:
             workflow = self.active_workflows.get(task_id)

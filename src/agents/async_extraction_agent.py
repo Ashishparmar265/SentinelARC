@@ -3,7 +3,7 @@ Async Extraction Agent
 
 Agent responsible for extracting content from URLs and academic documents asynchronously.
 Features:
-- Multi-tier retrieval cascade: Native PDF stream -> Unpaywall OA -> Safe HTTP/trafilatura -> CORE OA -> Abstract Fallback
+- Multi-tier retrieval cascade: Native PDF -> Unpaywall OA -> Safe HTTP/trafilatura -> CORE OA -> Abstract Fallback
 - IMRAD section segmentation (Abstract, Intro, Methods, Results, Conclusion) and Bibliography stripping
 - Key benchmark and quantitative finding extraction
 - Local SQLite document cache memoization (< 5ms on cache hit)
@@ -11,24 +11,28 @@ Features:
 """
 
 import asyncio
+import hashlib
 import io
+import json
 import logging
 import os
 import re
-import json
-import hashlib
 import sqlite3
 from contextlib import closing
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Any
+
 import requests
 
-from .async_base_agent import AsyncBaseAgent, get_contact_email, get_scholarly_user_agent
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
-from ..web_fetch import fetch_readable_web_text
 from ..protocols.acp_schema import (
-    ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
-    DataSubmitPayload, LogBroadcastPayload
+    ACPMessage,
+    ACPMsgType,
+    DataSubmitPayload,
+    StatusUpdatePayload,
+    TaskAssignPayload,
 )
+from ..web_fetch import fetch_readable_web_text
+from .async_base_agent import AsyncBaseAgent, get_contact_email, get_scholarly_user_agent
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +59,7 @@ GATED_PUBLISHER_DOMAINS = [
 class AsyncExtractionAgent(AsyncBaseAgent):
     """
     Asynchronous agent that extracts and structures academic papers and scientific documents.
-    
+
     Capabilities:
     - High-throughput parallel batch extraction
     - Native PyPDF2 stream parsing for arXiv & open-access PDFs
@@ -65,14 +69,14 @@ class AsyncExtractionAgent(AsyncBaseAgent):
     - Numerical benchmark extraction
     - SQLite document cache memoization
     """
-    
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+
+    def __init__(self, agent_id: str, message_bus, mcp_servers: dict[str, str] | None = None):
         super().__init__(agent_id, message_bus, mcp_servers or {})
-        
+
         self.orchestrator_id = "orchestrator"
         self.current_task = None
         self._init_document_cache()
-        
+
         logger.info(f"[{self.agent_id}] Async Extraction Agent initialized (IMRAD + Unpaywall + CORE + DocCache)")
 
     def _init_document_cache(self):
@@ -100,7 +104,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Document cache init notice: {e}")
 
-    def _check_doc_cache(self, key: str) -> Optional[Dict[str, Any]]:
+    def _check_doc_cache(self, key: str) -> dict[str, Any] | None:
         """Look up extracted content in SQLite cache enforcing TTL and non-empty content."""
         if not key:
             return None
@@ -110,7 +114,8 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT url, title, content, word_count, sections_json, benchmarks_json, method, created_at FROM document_cache WHERE doc_hash = ?",
+                    "SELECT url, title, content, word_count, sections_json, "
+                    "benchmarks_json, method, created_at FROM document_cache WHERE doc_hash = ?",
                     (doc_hash,)
                 )
                 row = cursor.fetchone()
@@ -140,7 +145,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             logger.debug(f"[{self.agent_id}] DocCache lookup notice: {e}")
         return None
 
-    def _save_doc_cache(self, key: str, doc_data: Dict[str, Any]):
+    def _save_doc_cache(self, key: str, doc_data: dict[str, Any]):
         """Persist non-fallback, non-empty extracted content to SQLite document cache."""
         if (
             not key
@@ -156,7 +161,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
                 cursor = conn.cursor()
                 cursor.execute("""
-                    INSERT OR REPLACE INTO document_cache 
+                    INSERT OR REPLACE INTO document_cache
                     (doc_hash, url, title, content, word_count, sections_json, benchmarks_json, method, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
@@ -172,7 +177,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
                 ))
         except Exception as e:
             logger.debug(f"[{self.agent_id}] DocCache store notice: {e}")
-    
+
     async def handle_message(self, message: ACPMessage):
         """Handle incoming ACP messages."""
         try:
@@ -182,14 +187,14 @@ class AsyncExtractionAgent(AsyncBaseAgent):
                 logger.warning(f"[{self.agent_id}] Unhandled message type: {message.msg_type.value}")
         except Exception as e:
             logger.error(f"[{self.agent_id}] Error handling message: {e}", exc_info=True)
-    
+
     async def _handle_task_assignment(self, message: ACPMessage):
         """Handle content extraction task assignments."""
         try:
             payload = TaskAssignPayload(**message.payload)
             task_type = payload.task_type
             task_data = payload.task_data
-            
+
             if task_type == "batch_extract":
                 await self._handle_batch_extraction(task_data)
             elif task_type == "extract_content":
@@ -205,25 +210,27 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
             await self._send_error_status(str(e), task_id)
 
-    async def _handle_batch_extraction(self, task_data: Dict[str, Any]):
+    async def _handle_batch_extraction(self, task_data: dict[str, Any]):
         """Execute concurrent extraction over a batch of candidate papers."""
         task_id = task_data.get("task_id", "unknown")
         items = task_data.get("items", []) or task_data.get("sources", [])
-        
+
         if not items:
             logger.warning(f"[{self.agent_id}] Batch extract received empty item list (task: {task_id})")
             await self._submit_batch_results([], task_id)
             return
 
         total_items = len(items)
-        logger.info(f"[{self.agent_id}] 🚀 Starting parallel batch extraction for {total_items} items (task: {task_id})")
+        logger.info(
+            f"[{self.agent_id}] 🚀 Starting parallel batch extraction for {total_items} items (task: {task_id})"
+        )
         await self._send_status_update(f"batch_extraction_starting: 0/{total_items}", 5.0, task_id)
 
         # Concurrency limiter: up to 5 concurrent extraction routines
         semaphore = asyncio.Semaphore(5)
         completed_count = 0
 
-        async def _extract_item_safe(item: Dict[str, Any], idx: int) -> Dict[str, Any]:
+        async def _extract_item_safe(item: dict[str, Any], idx: int) -> dict[str, Any]:
             nonlocal completed_count
             async with semaphore:
                 try:
@@ -249,12 +256,12 @@ class AsyncExtractionAgent(AsyncBaseAgent):
                         "method": "abstract_fallback",
                         "error": str(ex)
                     }
-                
+
                 completed_count += 1
                 progress_pct = round((completed_count / total_items) * 90.0, 1)
                 await self._send_status_update(
-                    f"batch_extracting: {completed_count}/{total_items} complete", 
-                    progress_pct, 
+                    f"batch_extracting: {completed_count}/{total_items} complete",
+                    progress_pct,
                     task_id
                 )
                 return result
@@ -266,11 +273,11 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         await self._send_status_update("batch_extraction_complete", 100.0, task_id)
         await self._submit_batch_results(extracted_batch, task_id)
 
-    async def _fetch_web_page_text_async(self, url: str) -> Optional[str]:
+    async def _fetch_web_page_text_async(self, url: str) -> str | None:
         """Fetch and extract readable article text safely with SSRF checks via httpx + trafilatura."""
         return await fetch_readable_web_text(url)
 
-    async def _extract_single_candidate(self, item: Dict[str, Any], task_id: str) -> Dict[str, Any]:
+    async def _extract_single_candidate(self, item: dict[str, Any], task_id: str) -> dict[str, Any]:
         """Extract a single paper using cache, PDF stream, Unpaywall, safe web fetch, CORE, or abstract."""
         url = item.get("url", "")
         pdf_url = item.get("pdf_url") or (url if url and url.lower().endswith(".pdf") else None)
@@ -367,7 +374,9 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             return doc_data
 
         # 5. Open-access discovery via CORE API
-        logger.info(f"[{self.agent_id}] Gated/short content for '{title[:35]}'. Attempting CORE open-access discovery...")
+        logger.info(
+            f"[{self.agent_id}] Gated/short content for '{title[:35]}'. Attempting CORE open-access discovery..."
+        )
         core_content = await self._fetch_core_open_access_text(title, doi)
         if core_content and len(core_content.strip()) > 200:
             clean_text, sections, benchmarks = self._process_academic_text(core_content)
@@ -391,9 +400,11 @@ class AsyncExtractionAgent(AsyncBaseAgent):
 
         # 6. Final fallback to rich abstract
         logger.info(f"[{self.agent_id}] Using abstract fallback for: '{title[:35]}'")
-        raw_final = abstract if abstract and len(abstract.strip()) > 30 else f"Paper Title: {title}. Full content gated."
+        raw_final = (
+            abstract if abstract and len(abstract.strip()) > 30 else f"Paper Title: {title}. Full content gated."
+        )
         clean_text, sections, benchmarks = self._process_academic_text(raw_final)
-        
+
         doc_data = {
             "url": url or "#",
             "title": title,
@@ -412,7 +423,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         self._save_doc_cache(cache_key, doc_data)
         return doc_data
 
-    def _process_academic_text(self, raw_text: str) -> Tuple[str, Dict[str, str], List[str]]:
+    def _process_academic_text(self, raw_text: str) -> tuple[str, dict[str, str], list[str]]:
         """
         1. Strips terminal references and bibliographies.
         2. Segments into major academic IMRAD sections.
@@ -425,7 +436,11 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         clean_text = raw_text
         if len(raw_text) > 1000:
             half_point = int(len(raw_text) * 0.45)
-            ref_match = re.search(r'\n\s*(?:References|Bibliography|Literature Cited)\s*\n', raw_text[half_point:], re.IGNORECASE)
+            ref_match = re.search(
+                r'\n\s*(?:References|Bibliography|Literature Cited)\s*\n',
+                raw_text[half_point:],
+                re.IGNORECASE,
+            )
             if ref_match:
                 clean_text = raw_text[:half_point + ref_match.start()].strip()
 
@@ -434,8 +449,16 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         section_headers = [
             ("abstract", r'(?i)\n(?:[0-9IVX]+\.?\s+)?(Abstract)\b'),
             ("introduction", r'(?i)\n(?:[0-9IVX]+\.?\s+)?(Introduction|Background)\b'),
-            ("methodology", r'(?i)\n(?:[0-9IVX]+\.?\s+)?(Methodology|Methods|Method|System Architecture|Proposed Approach|Model Architecture)\b'),
-            ("results", r'(?i)\n(?:[0-9IVX]+\.?\s+)?(Experiments|Experimental Setup|Results|Evaluation|Empirical Analysis)\b'),
+            (
+                "methodology",
+                r'(?i)\n(?:[0-9IVX]+\.?\s+)?(Methodology|Methods|Method|'
+                r'System Architecture|Proposed Approach|Model Architecture)\b',
+            ),
+            (
+                "results",
+                r'(?i)\n(?:[0-9IVX]+\.?\s+)?(Experiments|Experimental Setup|'
+                r'Results|Evaluation|Empirical Analysis)\b',
+            ),
             ("conclusion", r'(?i)\n(?:[0-9IVX]+\.?\s+)?(Discussion|Conclusion|Conclusions|Concluding Remarks)\b')
         ]
 
@@ -455,7 +478,8 @@ class AsyncExtractionAgent(AsyncBaseAgent):
 
         # 3. Extract Numerical Benchmark Claims
         benchmark_patterns = [
-            r'(?:achiev\w+|outperform\w+|surpass\w+|improv\w+|exceed\w+|reduc\w+)[^.\n]{1,60}(?:by\s+)?[\d\.]+(?:\%|x| points| dB|ms|s)?',
+            r'(?:achiev\w+|outperform\w+|surpass\w+|improv\w+|exceed\w+|reduc\w+)'
+            r'[^.\n]{1,60}(?:by\s+)?[\d\.]+(?:\%|x| points| dB|ms|s)?',
             r'[\d\.]+\%\s+(?:accuracy|F1|BLEU|ROUGE|gain|improvement|reduction|precision|recall|success rate)',
             r'(?:state-of-the-art|SOTA)[^.\n]{1,60}'
         ]
@@ -473,7 +497,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
 
         return clean_text, sections, benchmarks
 
-    def _download_pdf_bytes_sync(self, pdf_url: str, max_bytes: int) -> Optional[bytes]:
+    def _download_pdf_bytes_sync(self, pdf_url: str, max_bytes: int) -> bytes | None:
         """Stream-download PDF bytes synchronously, aborting if size exceeds max_bytes."""
         headers = {"User-Agent": get_scholarly_user_agent()}
         with requests.get(pdf_url, headers=headers, timeout=12, stream=True) as resp:
@@ -491,7 +515,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
                 except (TypeError, ValueError):
                     pass
 
-            chunks: List[bytes] = []
+            chunks: list[bytes] = []
             total = 0
             for chunk in resp.iter_content(chunk_size=65536):
                 if not chunk:
@@ -507,7 +531,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             raw = b"".join(chunks)
             return raw if len(raw) > 1000 else None
 
-    def _extract_pdf_text_sync(self, pdf_bytes: bytes) -> Optional[str]:
+    def _extract_pdf_text_sync(self, pdf_bytes: bytes) -> str | None:
         """Parse PDF bytes via PyPDF2 on a worker thread."""
         import PyPDF2
 
@@ -523,7 +547,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             return content
         return None
 
-    async def _fetch_pdf_text_async(self, pdf_url: str) -> Optional[str]:
+    async def _fetch_pdf_text_async(self, pdf_url: str) -> str | None:
         """Fetch (capped at MAX_PDF_BYTES) and parse PDF text without blocking the event loop."""
         try:
             pdf_bytes = await asyncio.to_thread(self._download_pdf_bytes_sync, pdf_url, MAX_PDF_BYTES)
@@ -537,7 +561,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             logger.debug(f"[{self.agent_id}] PDF extraction error on {pdf_url}: {e}")
         return None
 
-    async def _fetch_unpaywall_open_access_pdf(self, doi: str) -> Optional[str]:
+    async def _fetch_unpaywall_open_access_pdf(self, doi: str) -> str | None:
         """Query Unpaywall API for legal open-access PDF links when CONTACT_EMAIL is set."""
         contact_email = get_contact_email()
         if not contact_email:
@@ -562,7 +586,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             logger.debug(f"[{self.agent_id}] Unpaywall query notice: {e}")
         return None
 
-    async def _fetch_core_open_access_text(self, title: str, doi: Optional[str] = None) -> Optional[str]:
+    async def _fetch_core_open_access_text(self, title: str, doi: str | None = None) -> str | None:
         """Query CORE open-access repository for downloadable full-text PDF or content."""
         if not title and not doi:
             return None
@@ -590,7 +614,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             logger.debug(f"[{self.agent_id}] CORE OA query notice: {e}")
         return None
 
-    async def _submit_batch_results(self, extracted_batch: List[Dict[str, Any]], task_id: str):
+    async def _submit_batch_results(self, extracted_batch: list[dict[str, Any]], task_id: str):
         """Submit the complete batch of extracted content to Orchestrator."""
         data_message = self.create_message(
             receiver_id=self.orchestrator_id,
@@ -609,11 +633,11 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         await self.send_message(data_message)
         logger.info(f"[{self.agent_id}] 📤 Delivered extracted batch ({len(extracted_batch)} docs) to Orchestrator.")
 
-    async def _extract_content_from_url(self, task_data: Dict):
+    async def _extract_content_from_url(self, task_data: dict):
         """Extract content from a single URL (backward compatibility)."""
         url = task_data.get("url")
         task_id = task_data.get("task_id", "unknown")
-        
+
         item = {
             "url": url,
             "title": task_data.get("title", f"Document from {url}"),
@@ -621,7 +645,7 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             "source": task_data.get("source_description", "Web")
         }
         res = await self._extract_single_candidate(item, task_id)
-        
+
         data_message = self.create_message(
             receiver_id=self.orchestrator_id,
             msg_type=ACPMsgType.DATA_SUBMIT,
@@ -651,12 +675,15 @@ class AsyncExtractionAgent(AsyncBaseAgent):
         """Send error status to orchestrator."""
         await self._send_status_update(f"extraction_failed: {error_message}", 0.0, task_id)
 
-    def get_capabilities(self) -> Dict[str, Any]:
+    def get_capabilities(self) -> dict[str, Any]:
         """Return agent capabilities."""
         return {
             "agent_type": "extraction_agent",
             "primary_function": "content_extraction",
             "supported_tasks": ["batch_extract", "extract_content"],
-            "features": "unpaywall_oa, core_oa_discovery, web_fetch_trafilatura, native_pdf_parsing, imrad_segmentation, doc_cache, benchmark_extractor",
+            "features": (
+                "unpaywall_oa, core_oa_discovery, web_fetch_trafilatura, native_pdf_parsing, "
+                "imrad_segmentation, doc_cache, benchmark_extractor"
+            ),
             "async_capable": True
         }

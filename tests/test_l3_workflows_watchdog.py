@@ -1,6 +1,5 @@
 """Tests for L3: persisted workflows table, stage watchdog timeouts, and failure fallbacks."""
 
-import pytest
 from freezegun import freeze_time
 
 import src.database as db_mod

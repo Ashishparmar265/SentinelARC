@@ -12,7 +12,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, text
 
 from src.agents.async_file_save_agent import AsyncFileSaveAgent
-from src.database import SessionLocal, Report
+from src.database import Report, SessionLocal
 from src.protocols.acp_schema import ACPMessage, ACPMsgType, TaskAssignPayload
 
 
@@ -80,7 +80,7 @@ def test_file_save_agent_components(tmp_path, monkeypatch, fake_bus, temp_db):
     assert bytes_w == len(sample_text.encode("utf-8"))
     assert chk == hashlib.sha256(sample_text.encode("utf-8")).hexdigest()
     assert os.path.exists(test_path)
-    with open(test_path, "r", encoding="utf-8") as f:
+    with open(test_path, encoding="utf-8") as f:
         assert f.read() == sample_text
 
     html = agent._generate_html_report(

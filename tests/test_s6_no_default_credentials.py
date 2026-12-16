@@ -1,6 +1,7 @@
 """Tests for S6: no committed default credentials and required RABBITMQ_URL."""
 
 from pathlib import Path
+
 import pytest
 
 import async_main

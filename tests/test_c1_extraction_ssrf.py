@@ -203,15 +203,36 @@ def test_migration_purges_mock_document_cache_rows_and_logs(tmp_path, monkeypatc
         )
         conn.execute(
             "INSERT INTO document_cache (doc_hash, url, title, content, word_count, method) VALUES (?, ?, ?, ?, ?, ?)",
-            ("h1", "https://example.com/1", "Fake 1", "This is extracted content from https://example.com/1. Placeholder.", 10, "mcp_browse"),
+            (
+                "h1",
+                "https://example.com/1",
+                "Fake 1",
+                "This is extracted content from https://example.com/1. Placeholder.",
+                10,
+                "mcp_browse",
+            ),
         )
         conn.execute(
             "INSERT INTO document_cache (doc_hash, url, title, content, word_count, method) VALUES (?, ?, ?, ?, ?, ?)",
-            ("h2", "https://example.com/2", "Fake 2", "Prefix This is extracted content from https://example.com/2.", 10, "mcp_browse"),
+            (
+                "h2",
+                "https://example.com/2",
+                "Fake 2",
+                "Prefix This is extracted content from https://example.com/2.",
+                10,
+                "mcp_browse",
+            ),
         )
         conn.execute(
             "INSERT INTO document_cache (doc_hash, url, title, content, word_count, method) VALUES (?, ?, ?, ?, ?, ?)",
-            ("h3", "https://arxiv.org/pdf/2401.00001.pdf", "Real", "Genuine full-text scientific paper content.", 6, "native_pdf"),
+            (
+                "h3",
+                "https://arxiv.org/pdf/2401.00001.pdf",
+                "Real",
+                "Genuine full-text scientific paper content.",
+                6,
+                "native_pdf",
+            ),
         )
         conn.commit()
     finally:

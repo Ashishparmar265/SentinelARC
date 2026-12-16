@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 import async_main
 import streamlit_app
 
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -19,7 +18,9 @@ def test_ollama_removed_from_dockerfile_requirements_and_async_main():
     assert "/bin/ollama" not in dockerfile
 
     reqs = (REPO_ROOT / "docker" / "requirements-agents.txt").read_text()
-    req_lines = [line.strip().lower() for line in reqs.splitlines() if line.strip() and not line.strip().startswith("#")]
+    req_lines = [
+        line.strip().lower() for line in reqs.splitlines() if line.strip() and not line.strip().startswith("#")
+    ]
     assert not any(line == "ollama" or line.startswith("ollama==") for line in req_lines)
 
     main_src = (REPO_ROOT / "async_main.py").read_text()

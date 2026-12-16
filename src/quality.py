@@ -1,7 +1,7 @@
 """Pure report quality verification helpers reusable in tests and production checks."""
 
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 from urllib.parse import urlparse
 
 DOI_REGEX = re.compile(r"\b10\.\d{4,9}/[-._;()/:A-Za-z0-9]+")
@@ -18,8 +18,8 @@ def _normalize_doi(raw: str) -> str:
     return cleaned.rstrip(".,;:)]")
 
 
-def _extract_source_dois(sources: List[Dict[str, Any]]) -> Set[str]:
-    dois: Set[str] = set()
+def _extract_source_dois(sources: list[dict[str, Any]]) -> set[str]:
+    dois: set[str] = set()
     for src in sources or []:
         if not isinstance(src, dict):
             continue
@@ -43,9 +43,9 @@ def _is_valid_http_url(url: str) -> bool:
 
 def validate_report_quality(
     report_markdown: str,
-    sources: List[Dict[str, Any]],
-    fact_check_results: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    sources: list[dict[str, Any]],
+    fact_check_results: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     Pure validation check for generated SentinelARC research reports.
 
@@ -56,7 +56,7 @@ def validate_report_quality(
       4. Either `len(sources) >= 1` or the report is clearly marked as a fallback.
       5. The confidence banner matches `fact_check_results` (including Unverified when None/empty).
     """
-    errors: List[str] = []
+    errors: list[str] = []
     text = report_markdown or ""
     sources = sources or []
 
@@ -70,7 +70,7 @@ def validate_report_quality(
         errors.append(f"Missing required report sections: {missing_sections}")
 
     # 2. Well-formed citation URLs
-    bad_urls: List[str] = []
+    bad_urls: list[str] = []
     for m in MARKDOWN_LINK_REGEX.finditer(text):
         label, target = m.group(1), m.group(2)
         if not _is_valid_http_url(target):
@@ -81,7 +81,7 @@ def validate_report_quality(
 
     # 3. Cited DOIs exist in source list
     known_dois = _extract_source_dois(sources)
-    missing_dois: List[str] = []
+    missing_dois: list[str] = []
     for m in DOI_REGEX.finditer(text):
         cited = _normalize_doi(m.group(0))
         if cited and cited not in known_dois:

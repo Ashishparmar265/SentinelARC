@@ -3,8 +3,8 @@
 import json
 from pathlib import Path
 
-from src.database import SessionLocal, Report
 import streamlit_app
+from src.database import Report, SessionLocal
 
 
 def test_backfill_reads_meta_json_and_falls_back_to_unknown_query(tmp_path, temp_db):

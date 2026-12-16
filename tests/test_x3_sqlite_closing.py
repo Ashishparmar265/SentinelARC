@@ -9,7 +9,6 @@ from src.agents.async_fact_checker_agent import AsyncFactCheckerAgent
 from src.agents.async_search_agent import AsyncSearchAgent
 from src.agents.async_synthesis_agent import AsyncSynthesisAgent
 
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -52,7 +51,10 @@ def test_agent_sqlite_cache_operations_leave_no_unclosed_connections(temp_db, fa
     assert search._check_cache("q") is not None
 
     ext = AsyncExtractionAgent("extraction_agent", fake_bus, {})
-    ext._save_doc_cache("https://arxiv.org/abs/1", {"url": "https://arxiv.org/abs/1", "title": "Paper", "content": "text " * 50, "word_count": 50})
+    ext._save_doc_cache(
+        "https://arxiv.org/abs/1",
+        {"url": "https://arxiv.org/abs/1", "title": "Paper", "content": "text " * 50, "word_count": 50},
+    )
     assert ext._check_doc_cache("https://arxiv.org/abs/1") is not None
 
     fc = AsyncFactCheckerAgent("fact_checker_agent", fake_bus, {})

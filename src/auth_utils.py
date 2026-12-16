@@ -1,8 +1,9 @@
 """Authentication, lockout, password policy, and registration rate-limiting helpers."""
 
 import re
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Mapping, Optional, Tuple
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from src.database import LoginAttempt, RegistrationAttempt, SessionLocal, User
 
@@ -17,14 +18,14 @@ MIN_PASSWORD_LENGTH = 8
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _as_utc(dt: datetime) -> datetime:
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
-def is_username_locked(db, username: str, now: Optional[datetime] = None) -> bool:
+def is_username_locked(db, username: str, now: datetime | None = None) -> bool:
     """Return True if username has >= 5 failed login attempts in the last 15 minutes."""
     now = now or _utcnow()
     cutoff = now - LOGIN_LOCKOUT_WINDOW
@@ -44,7 +45,7 @@ def is_username_locked(db, username: str, now: Optional[datetime] = None) -> boo
     return False
 
 
-def authenticate_user(username: str, password: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+def authenticate_user(username: str, password: str) -> tuple[dict[str, Any] | None, str | None]:
     """
     Authenticate username/password with 15-minute lockout after 5 failed attempts.
     Returns identical error message for unknown user and wrong password.
@@ -72,7 +73,7 @@ def authenticate_user(username: str, password: str) -> Tuple[Optional[Dict[str, 
         db.close()
 
 
-def validate_registration_input(username: str, password: str) -> Optional[str]:
+def validate_registration_input(username: str, password: str) -> str | None:
     """Validate username format and minimum password length."""
     if not USERNAME_PATTERN.fullmatch(username or ""):
         return "Username must be 3-30 characters and match [A-Za-z0-9_.-]."
@@ -81,7 +82,7 @@ def validate_registration_input(username: str, password: str) -> Optional[str]:
     return None
 
 
-def extract_client_ip(headers: Optional[Mapping[str, str]]) -> Optional[str]:
+def extract_client_ip(headers: Mapping[str, str] | None) -> str | None:
     """Extract client IP from X-Forwarded-For header (case-insensitive), or None if missing."""
     if not headers:
         return None
@@ -95,8 +96,8 @@ def extract_client_ip(headers: Optional[Mapping[str, str]]) -> Optional[str]:
 def register_user(
     username: str,
     password: str,
-    client_ip: Optional[str] = None,
-) -> Tuple[bool, str]:
+    client_ip: str | None = None,
+) -> tuple[bool, str]:
     """
     Register a new user enforcing username regex, password length >= 8,
     and max 3 registrations per client IP per hour (failing open if IP missing).

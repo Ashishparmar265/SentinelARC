@@ -16,22 +16,26 @@ Features:
 - Multi-model Groq resilience (Qwen 2.5/3.8 -> GPT-OSS 20B -> Structured Markdown Index)
 """
 
-import logging
-import asyncio
-import os
-import re
-import sqlite3
 import hashlib
+import logging
+import os
+import sqlite3
 from contextlib import closing
-from typing import Dict, List, Any, Optional
+from typing import Any
+
 from groq import AsyncGroq
-from .async_base_agent import AsyncBaseAgent
+
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
 from ..fallback import build_fallback_report
 from ..protocols.acp_schema import (
-    ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload,
-    DataSubmitPayload, LogBroadcastPayload
+    ACPMessage,
+    ACPMsgType,
+    DataSubmitPayload,
+    LogBroadcastPayload,
+    StatusUpdatePayload,
+    TaskAssignPayload,
 )
+from .async_base_agent import AsyncBaseAgent
 
 logger = logging.getLogger(__name__)
 
@@ -41,16 +45,16 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     Asynchronous agent that synthesizes research findings into comprehensive reports.
     """
 
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+    def __init__(self, agent_id: str, message_bus, mcp_servers: dict[str, str] | None = None):
         super().__init__(agent_id, message_bus, mcp_servers or {})
         self.orchestrator_id = "orchestrator"
-        
+
         api_key = os.getenv("GROQ_API_KEY")
         if not api_key:
             logger.warning(f"[{self.agent_id}] GROQ_API_KEY not found in environment!")
         self.groq_client = AsyncGroq(api_key=api_key) if api_key else None
         self._init_synthesis_cache()
-        
+
         logger.info(f"[{self.agent_id}] Async Synthesis Agent initialized with Groq & 5-Part Survey Taxonomy")
 
     def _init_synthesis_cache(self):
@@ -71,13 +75,14 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
         except Exception as e:
             logger.warning(f"[{self.agent_id}] Could not initialize synthesis_cache table: {e}")
 
-    def _check_synthesis_cache(self, query_hash: str) -> Optional[Dict[str, Any]]:
+    def _check_synthesis_cache(self, query_hash: str) -> dict[str, Any] | None:
         """Look up existing synthesis report in SQLite cache enforcing TTL and non-empty content."""
         try:
             with closing(sqlite3.connect(get_sqlite_path(), timeout=5.0)) as conn, conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT report_content, word_count, sources_count, cached_at FROM synthesis_cache WHERE query_hash = ?",
+                    "SELECT report_content, word_count, sources_count, cached_at "
+                    "FROM synthesis_cache WHERE query_hash = ?",
                     (query_hash,)
                 )
                 row = cursor.fetchone()
@@ -126,7 +131,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
         try:
             with closing(sqlite3.connect(get_sqlite_path(), timeout=5.0)) as conn, conn:
                 conn.execute(
-                    """INSERT OR REPLACE INTO synthesis_cache 
+                    """INSERT OR REPLACE INTO synthesis_cache
                        (query_hash, query, report_content, word_count, sources_count, cached_at)
                        VALUES (?, ?, ?, ?, ?, ?)""",
                     (query_hash, query, content, word_count, sources_count, utc_timestamp_str())
@@ -166,12 +171,11 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
             await self._send_error_status(str(e), task_id)
 
-    async def _synthesize_research_report(self, task_data: Dict[str, Any], task_id: str = None):
+    async def _synthesize_research_report(self, task_data: dict[str, Any], task_id: str = None):
         """Synthesize research findings into a 5-part literature survey."""
         query = task_data.get("query", "unknown")
         search_results = task_data.get("search_results", [])
         extracted_content = task_data.get("extracted_content", []) or task_data.get("sources", [])
-        fact_check_results = task_data.get("fact_check_results", {})
         task_id = task_id or task_data.get("task_id", "unknown")
 
         if not query:
@@ -191,7 +195,9 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
 
             # Check cache key
             source_urls = [c.get("url", "") for c in successful if c.get("url")]
-            cache_key = hashlib.sha256((query.strip().lower() + "::" + ",".join(sorted(source_urls))).encode("utf-8")).hexdigest()
+            cache_key = hashlib.sha256(
+                (query.strip().lower() + "::" + ",".join(sorted(source_urls))).encode("utf-8")
+            ).hexdigest()
             cached_report = self._check_synthesis_cache(cache_key)
             if cached_report:
                 logger.info(f"[{self.agent_id}] ⚡ Instant cache hit (<1ms) for synthesis report: '{query}'")
@@ -254,21 +260,28 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
 
             system_prompt = (
                 "You are SentinelARC, an elite academic research intelligence synthesizer. "
-                "Synthesize the provided academic literature into a rigorous, comprehensive 5-part literature review.\n\n"
+                "Synthesize the provided academic literature into a rigorous, "
+                "comprehensive 5-part literature review.\n\n"
                 "MANDATORY REPORT STRUCTURE:\n"
                 "## 1. 📌 Executive Summary & Key Takeaways\n"
                 "Synthesize the state of the domain, core theoretical challenges, and why this problem is critical.\n\n"
                 "## 2. 🏆 Landmark Papers & Core Foundations\n"
-                "Highlight papers marked with '[🏆 SEMINAL ANCHOR PAPER]'. Explain how they established the theoretical framework or baseline architectures before derivative works.\n\n"
+                "Highlight papers marked with '[🏆 SEMINAL ANCHOR PAPER]'. "
+                "Explain how they established baseline architectures before derivative works.\n\n"
                 "## 3. 📊 Methods Comparison & Proven Benchmarks\n"
-                "Synthesize algorithmic mechanisms, loss functions, architectural innovations, and empirical performance numbers. Emphasize verified quantitative benchmarks.\n\n"
+                "Synthesize algorithmic mechanisms, loss functions, innovations, "
+                "and empirical performance numbers. Emphasize verified quantitative benchmarks.\n\n"
                 "## 4. ⚖️ Key Debates, Trade-Offs & Disagreements\n"
-                "Analyze conflicting findings across papers (e.g. accuracy vs latency, failure modes under distribution shift, replication discrepancies). Discuss practical architectural compromises.\n\n"
+                "Analyze conflicting findings across papers (e.g. accuracy vs latency, "
+                "failure modes under distribution shift, replication discrepancies). Discuss compromises.\n\n"
                 "## 5. 🚀 Future Directions & Real-World Challenges\n"
-                "Identify unresolved bottlenecks, scalability challenges, and highest-impact directions for future research.\n\n"
+                "Identify unresolved bottlenecks, scalability challenges, "
+                "and highest-impact directions for future research.\n\n"
                 "CRITICAL FORMATTING RULES:\n"
-                "- INLINE CLICKABLE CITATIONS: You MUST embed clickable Markdown citations natively in your sentences, formatted as [Paper Title](URL). Never use plain numeric citations like [1] or unclickable text.\n"
-                "- TONE: High-rigor, technical, objective academic prose (comparable to ACM Computing Surveys or IEEE TPAMI)."
+                "- INLINE CLICKABLE CITATIONS: Embed clickable Markdown citations natively in sentences, "
+                "formatted as [Paper Title](URL). Never use plain numeric citations like [1] or unclickable text.\n"
+                "- TONE: High-rigor, technical, objective academic prose "
+                "(comparable to ACM Computing Surveys or IEEE TPAMI)."
             )
 
             await self._send_status_update("creating_synthesis", 60.0, task_id)
@@ -288,14 +301,20 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
                     model=groq_model,
                     messages=[
                         {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": f"Research Query: {query}\n\nScholarly Sources & Findings:\n{context_str}"}
+                        {
+                            "role": "user",
+                            "content": f"Research Query: {query}\n\nScholarly Sources & Findings:\n{context_str}",
+                        }
                     ],
                     temperature=0.25,
                     max_tokens=3500
                 )
                 llm_report = response.choices[0].message.content.strip()
             except Exception as llm_err:
-                logger.warning(f"[{self.agent_id}] Primary model '{groq_model}' failed: {llm_err}. Trying secondary model 'openai/gpt-oss-20b'...")
+                logger.warning(
+                    f"[{self.agent_id}] Primary model '{groq_model}' failed: {llm_err}. "
+                    "Trying secondary model 'openai/gpt-oss-20b'..."
+                )
                 try:
                     client = self.groq_client
                     if client is None:
@@ -307,14 +326,20 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
                         model="openai/gpt-oss-20b",
                         messages=[
                             {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": f"Research Query: {query}\n\nScholarly Sources & Findings:\n{context_str}"}
+                            {
+                            "role": "user",
+                            "content": f"Research Query: {query}\n\nScholarly Sources & Findings:\n{context_str}",
+                        }
                         ],
                         temperature=0.25,
                         max_tokens=3500
                     )
                     llm_report = response.choices[0].message.content.strip()
                 except Exception as fallback_err:
-                    logger.error(f"[{self.agent_id}] All LLMs failed ({fallback_err}). Compiling structured fallback report.")
+                    logger.error(
+                        f"[{self.agent_id}] All LLMs failed ({fallback_err}). "
+                        "Compiling structured fallback report."
+                    )
                     llm_report = self._build_deterministic_report(query, successful)
                     used_fallback = True
 
@@ -326,8 +351,11 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             )
 
             word_count = len(full_report.split())
-            logger.info(f"[{self.agent_id}] 🎓 Synthesis complete: {word_count} words generated across {len(successful)} sources.")
-            
+            logger.info(
+                f"[{self.agent_id}] 🎓 Synthesis complete: {word_count} words "
+                f"generated across {len(successful)} sources."
+            )
+
             # Save to SQLite synthesis cache (never cache empty/fallback/error reports)
             self._save_synthesis_cache(
                 cache_key,
@@ -347,10 +375,10 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             await self._send_error_status(error_msg, task_id)
 
     def _build_comparison_matrix(
-        self, 
-        sources: List[Dict[str, Any]], 
-        metadata_map: Dict[str, Any], 
-        fact_check_map: Optional[Dict[str, Any]] = None
+        self,
+        sources: list[dict[str, Any]],
+        metadata_map: dict[str, Any],
+        fact_check_map: dict[str, Any] | None = None
     ) -> str:
         """Generate a GitHub-Flavored Markdown comparison table across analyzed papers."""
         if not sources:
@@ -367,13 +395,17 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             clean_title = title.replace("|", "-").strip()
             url = s.get("url", "#")
             meta = metadata_map.get(url, s)
-            
+
             year = meta.get("year") or s.get("year", "N/A")
             is_anchor = meta.get("is_anchor") or s.get("is_anchor", False)
-            
+
             badge = " 🏆" if is_anchor else ""
-            title_cell = f"[{clean_title[:45]}...]({url}){badge}" if len(clean_title) > 45 else f"[{clean_title}]({url}){badge}"
-            
+            title_cell = (
+                f"[{clean_title[:45]}...]({url}){badge}"
+                if len(clean_title) > 45
+                else f"[{clean_title}]({url}){badge}"
+            )
+
             # Method excerpt
             sections = s.get("sections") or {}
             method = sections.get("methodology") or ""
@@ -389,7 +421,8 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
             benchmarks = s.get("numerical_benchmarks") or []
             if benchmarks:
                 first_b = benchmarks[0]
-                bench_str = (first_b.get("snippet", "") if isinstance(first_b, dict) else str(first_b)).replace("|", "-")
+                raw_bench = first_b.get("snippet", "") if isinstance(first_b, dict) else str(first_b)
+                bench_str = raw_bench.replace("|", "-")
             else:
                 bench_str = "See paper details"
 
@@ -402,15 +435,15 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
         return "\n".join(table_lines) + "\n\n"
 
     def _assemble_final_document(
-        self, 
-        query: str, 
-        comparison_matrix: str, 
+        self,
+        query: str,
+        comparison_matrix: str,
         synthesis_body: str,
         consensus_banner: str = "",
     ) -> str:
         """Assemble the complete synthesized research report."""
         header = f"# Research Synthesis: {query}\n\n"
-        
+
         if synthesis_body.startswith("# "):
             doc = synthesis_body
             if consensus_banner:
@@ -438,7 +471,7 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
 
         return doc
 
-    def _build_deterministic_report(self, query: str, sources: List[Dict[str, Any]]) -> str:
+    def _build_deterministic_report(self, query: str, sources: list[dict[str, Any]]) -> str:
         """Deterministic fallback when all LLM inference endpoints fail."""
         return build_fallback_report(
             query=query,
@@ -447,11 +480,11 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
         )
 
     async def _deliver_synthesis_report(
-        self, 
-        report_content: str, 
-        word_count: int, 
-        sources_count: int, 
-        query: str, 
+        self,
+        report_content: str,
+        word_count: int,
+        sources_count: int,
+        query: str,
         task_id: str
     ):
         """Submit completed synthesis report to orchestrator and broadcast logs."""
@@ -501,12 +534,15 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
     async def _send_error_status(self, error_message: str, task_id: str = None):
         await self._send_status_update(f"synthesis_failed: {error_message}", 0.0, task_id)
 
-    def get_capabilities(self) -> Dict[str, str]:
+    def get_capabilities(self) -> dict[str, str]:
         """Return agent capabilities."""
         return {
             "agent_type": "synthesis_agent",
             "primary_function": "report_synthesis",
             "supported_tasks": ["synthesize_research"],
-            "features": "5_part_survey_taxonomy, comparative_technical_matrix, inline_markdown_citations, synthesis_cache",
+            "features": (
+                "5_part_survey_taxonomy, comparative_technical_matrix, "
+                "inline_markdown_citations, synthesis_cache"
+            ),
             "async_capable": True
         }

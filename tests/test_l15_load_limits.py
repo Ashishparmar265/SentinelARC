@@ -1,8 +1,8 @@
 """Tests for L15: per-user concurrent/hourly limits and global workflow concurrency cap."""
 
-from freezegun import freeze_time
 import responses
 from fastapi.testclient import TestClient
+from freezegun import freeze_time
 
 import async_main
 import streamlit_app
@@ -46,13 +46,18 @@ def test_global_concurrent_workflow_cap_default_3(monkeypatch, fake_bus, temp_db
     headers = {"X-Internal-Key": "test-key-l15"}
 
     for uid in (1, 2, 3):
-        r = client.post("/research", json={"query": f"q {uid}", "user_id": uid, "task_id": f"t_g_{uid}"}, headers=headers)
+        r = client.post(
+            "/research",
+            json={"query": f"q {uid}", "user_id": uid, "task_id": f"t_g_{uid}"},
+            headers=headers,
+        )
         assert r.status_code == 200
 
     # 4th global concurrent workflow -> rejected (default cap 3)
     r4 = client.post("/research", json={"query": "q 4", "user_id": 4, "task_id": "t_g_4"}, headers=headers)
     assert r4.status_code == 429
-    assert "3" in r4.json()["detail"] or "capacity" in r4.json()["detail"].lower() or "concurrent" in r4.json()["detail"].lower()
+    detail_lower = r4.json()["detail"].lower()
+    assert "3" in r4.json()["detail"] or "capacity" in detail_lower or "concurrent" in detail_lower
 
 
 def test_per_user_hourly_limit_enforced_and_resets(monkeypatch, fake_bus, temp_db):
@@ -91,6 +96,6 @@ def test_streamlit_trigger_research_surfaces_rejection_detail(monkeypatch):
         )
         try:
             streamlit_app.trigger_research("test", user_id=1)
-            assert False, "Expected trigger_research to raise with rejection detail"
+            raise AssertionError("Expected trigger_research to raise with rejection detail")
         except RuntimeError as exc:
             assert "active research workflow" in str(exc).lower()

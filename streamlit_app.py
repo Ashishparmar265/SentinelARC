@@ -1,27 +1,27 @@
 import html
-import os
-from pathlib import Path
-import re
 import json
+import os
+import re
 import time
-from io import BytesIO
-from typing import Dict, List, Optional, Any
-from datetime import datetime, timezone
-from urllib.parse import quote
 import uuid
+from datetime import UTC, datetime
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
 
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
-from src.database import SessionLocal, User, Report, Workflow, init_db
 from src.auth_utils import authenticate_user, extract_client_ip, register_user
+from src.database import Report, SessionLocal, Workflow, init_db
 from src.session_utils import (
-    create_session,
-    verify_session,
-    delete_session,
-    REMEMBER_ME_TTL_SECONDS,
     DEFAULT_SESSION_TTL_SECONDS,
+    REMEMBER_ME_TTL_SECONDS,
+    create_session,
+    delete_session,
+    verify_session,
 )
 
 # Initialize database tables
@@ -43,7 +43,7 @@ STAGE_LABELS = {
 TERMINAL_STATUSES = {"completed", "failed", "timed_out", "cancelled"}
 
 
-def format_checksum_badge(checksum: Optional[str]) -> str:
+def format_checksum_badge(checksum: str | None) -> str:
     """Return checksum badge HTML only when a real checksum exists."""
     if not isinstance(checksum, str):
         return ""
@@ -54,7 +54,7 @@ def format_checksum_badge(checksum: Optional[str]) -> str:
     return f'<span class="meta-tag checksum-badge">🔒 SHA-256: {safe_prefix}...</span>'
 
 
-def compute_stepper_state(stage: Optional[str], status: Optional[str]) -> Dict[str, Any]:
+def compute_stepper_state(stage: str | None, status: str | None) -> dict[str, Any]:
     """Compute stepper CSS classes and polling state from persisted workflow stage and status."""
     norm_status = (status or "in_progress").lower()
     norm_stage = (stage or "search").lower()
@@ -92,7 +92,7 @@ def compute_stepper_state(stage: Optional[str], status: Optional[str]) -> Dict[s
     }
 
 
-def get_workflow_progress(user_id: int, task_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def get_workflow_progress(user_id: int, task_id: str | None = None) -> dict[str, Any] | None:
     """Fetch persisted workflow stage, status, and error scoped to user_id."""
     if not user_id:
         return None
@@ -120,7 +120,7 @@ def get_workflow_progress(user_id: int, task_id: Optional[str] = None) -> Option
         db.close()
 
 
-def get_active_in_progress_workflow(user_id: int) -> Optional[Dict[str, Any]]:
+def get_active_in_progress_workflow(user_id: int) -> dict[str, Any] | None:
     """Return the latest in_progress workflow for user_id, if any."""
     if not user_id:
         return None
@@ -145,7 +145,7 @@ def get_active_in_progress_workflow(user_id: int) -> Optional[Dict[str, Any]]:
         db.close()
 
 
-def get_session_cookie() -> Optional[str]:
+def get_session_cookie() -> str | None:
     """Read the session token cookie from Streamlit request context."""
     try:
         cookies = getattr(st.context, "cookies", None)
@@ -230,18 +230,18 @@ def show_login_page():
         """,
         unsafe_allow_html=True
     )
-    
+
     col1, col2, col3 = st.columns([1, 1.8, 1])
     with col2:
         tab_login, tab_register = st.tabs(["🔐 Sign In", "✨ Register Profile"])
-        
+
         with tab_login:
             with st.form("login_form"):
                 username = st.text_input("Username", placeholder="e.g. researcher").strip()
                 password = st.text_input("Password", type="password", placeholder="••••••••")
                 remember_me = st.checkbox("Keep me signed in", value=True)
                 submit = st.form_submit_button("Sign In", use_container_width=True, type="primary")
-                
+
                 if submit:
                     if not username or not password:
                         st.error("Please enter both username and password.")
@@ -268,13 +268,13 @@ def show_login_page():
                             st.rerun()
                         else:
                             st.error(auth_error or "Invalid username or password.")
-                            
+
         with tab_register:
             with st.form("register_form"):
                 reg_username = st.text_input("Choose Username", placeholder="e.g. ashish").strip()
                 reg_password = st.text_input("Choose Password", type="password", placeholder="••••••••")
                 reg_submit = st.form_submit_button("Create Profile", use_container_width=True, type="primary")
-                
+
                 if reg_submit:
                     if not reg_username or not reg_password:
                         st.error("Please fill out all fields.")
@@ -291,7 +291,7 @@ def show_login_page():
                             st.error(msg)
 
 
-def cancel_workflow(user_id: int, task_id: Optional[str] = None) -> bool:
+def cancel_workflow(user_id: int, task_id: str | None = None) -> bool:
     """Mark an active workflow as cancelled in the database (scoped to user_id)."""
     if not user_id:
         return False
@@ -309,14 +309,14 @@ def cancel_workflow(user_id: int, task_id: Optional[str] = None) -> bool:
             row.status = "cancelled"
             row.stage = "cancelled"
             row.error = "Cancelled by user"
-            row.updated_at = datetime.now(timezone.utc)
+            row.updated_at = datetime.now(UTC)
             db.commit()
         return True
     finally:
         db.close()
 
 
-def _internal_api_headers() -> Dict[str, str]:
+def _internal_api_headers() -> dict[str, str]:
     api_key = os.getenv("INTERNAL_API_KEY", "").strip()
     return {"X-Internal-Key": api_key} if api_key else {}
 
@@ -374,7 +374,7 @@ def list_reports(user_id: int):
     """Return report files sorted by modified time (newest first)."""
     if not user_id:
         return []
-        
+
     user_dir = REPORTS_DIR / str(user_id)
     if not user_dir.exists():
         return []
@@ -404,7 +404,7 @@ def list_user_reports_from_db(user_id: int):
         db.close()
 
 
-def read_report(path: Path, user_id: Optional[int] = None, reports_dir: Path = REPORTS_DIR) -> str:
+def read_report(path: Path, user_id: int | None = None, reports_dir: Path = REPORTS_DIR) -> str:
     try:
         resolved = Path(path).resolve()
         if user_id is not None:
@@ -418,12 +418,12 @@ def read_report(path: Path, user_id: Optional[int] = None, reports_dir: Path = R
         return f"Failed to read report: {e}"
 
 
-def extract_paper_links(markdown_content: str) -> List[Dict[str, str]]:
+def extract_paper_links(markdown_content: str) -> list[dict[str, str]]:
     """Extract paper links from a generated report."""
     if not markdown_content:
         return []
 
-    found: Dict[str, Dict[str, str]] = {}
+    found: dict[str, dict[str, str]] = {}
     inline_link_pattern = re.compile(
         r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
         flags=re.IGNORECASE,
@@ -434,7 +434,7 @@ def extract_paper_links(markdown_content: str) -> List[Dict[str, str]]:
         if not url or not url.lower().startswith("http"):
             continue
         is_pdf = url.lower().split("?", 1)[0].endswith(".pdf")
-        
+
         if url not in found:
             found[url] = {"title": title or Path(url).name, "url": url, "is_pdf": str(is_pdf)}
 
@@ -443,7 +443,7 @@ def extract_paper_links(markdown_content: str) -> List[Dict[str, str]]:
     return papers
 
 
-def extract_paper_pdf_links(markdown_content: str) -> List[Dict[str, str]]:
+def extract_paper_pdf_links(markdown_content: str) -> list[dict[str, str]]:
     """Extract unique PDF URLs from a generated report."""
     papers = extract_paper_links(markdown_content)
     return [
@@ -472,9 +472,9 @@ def markdown_to_plain_text(markdown_content: str) -> str:
 def build_summary_pdf_bytes(markdown_content: str, report_title: str) -> bytes:
     """Build a styled PDF from the report text using reportlab."""
     try:
-        from reportlab.pdfgen import canvas
         from reportlab.lib.pagesizes import A4
         from reportlab.pdfbase.pdfmetrics import stringWidth
+        from reportlab.pdfgen import canvas
     except Exception as e:
         raise RuntimeError("PDF generation requires reportlab.") from e
 
@@ -502,9 +502,9 @@ def build_summary_pdf_bytes(markdown_content: str, report_title: str) -> bytes:
     c.setFont("Helvetica", 10)
     max_width = width - (margin_x * 2)
 
-    def wrap_line(s: str) -> List[str]:
+    def wrap_line(s: str) -> list[str]:
         words = s.split()
-        lines: List[str] = []
+        lines: list[str] = []
         cur = ""
         for w in words:
             candidate = f"{cur} {w}".strip()
@@ -553,7 +553,7 @@ def delete_report(
     if not user_id or not report_id:
         return False
 
-    owned_file_path: Optional[str] = None
+    owned_file_path: str | None = None
     db = SessionLocal()
     try:
         rep = db.query(Report).filter(Report.id == report_id, Report.user_id == user_id).first()
@@ -650,12 +650,12 @@ def main():
         """
         <style>
           @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-          
+
           /* Base Typography & Background */
-          html, body, [class*="css"] { 
+          html, body, [class*="css"] {
             font-family: 'Inter', sans-serif !important;
-            background-color: #f8fafc; 
-            color: #0f172a; 
+            background-color: #f8fafc;
+            color: #0f172a;
           }
           code, pre {
             font-family: 'JetBrains Mono', monospace !important;
@@ -673,7 +673,7 @@ def main():
             box-shadow: 2px 0 12px rgba(0,0,0,0.02);
             min-width: 280px !important;
           }
-          
+
           /* Top Bar Container */
           .sentinel-top-bar {
             display: flex;
@@ -853,7 +853,7 @@ def main():
     top_col1, top_col2 = st.columns([0.75, 0.25])
     with top_col1:
         st.markdown(
-            f"""
+            """
             <div class="sentinel-top-bar">
               <div>
                 <span class="brand-title">⚡ SentinelARC</span>
@@ -867,7 +867,10 @@ def main():
     with top_col2:
         user_c1, user_c2 = st.columns([0.65, 0.35])
         with user_c1:
-            st.markdown(f"<div style='padding-top: 18px; text-align: right;'>👤 <strong>{username}</strong></div>", unsafe_allow_html=True)
+            st.markdown(
+                f"<div style='padding-top: 18px; text-align: right;'>👤 <strong>{username}</strong></div>",
+                unsafe_allow_html=True,
+            )
         with user_c2:
             st.markdown("<div style='padding-top: 10px;'>", unsafe_allow_html=True)
             if st.button("Sign Out", key="btn_signout", use_container_width=True):
@@ -886,7 +889,8 @@ def main():
     with st.sidebar:
         st.markdown(
             """
-            <div style="background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%); padding: 16px; border-radius: 12px; color: white; margin-bottom: 12px;">
+            <div style="background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+                        padding: 16px; border-radius: 12px; color: white; margin-bottom: 12px;">
               <h3 style="color: white !important; margin: 0 0 4px 0; font-size: 18px;">SentinelARC Swarm</h3>
               <p style="color: #94a3b8; font-size: 11px; margin: 0;">Multi-Agent Synthesis Engine</p>
             </div>
@@ -904,7 +908,12 @@ def main():
         if not all_reports:
             st.caption("No reports yet. Submit your first research query!")
         else:
-            search_filter = st.text_input("Filter history", placeholder="🔍 Filter reports...", label_visibility="collapsed", key="search_filter")
+            search_filter = st.text_input(
+                "Filter history",
+                placeholder="🔍 Filter reports...",
+                label_visibility="collapsed",
+                key="search_filter",
+            )
             for rep_id, query, fpath, created_at in reversed(all_reports):
                 if search_filter and search_filter.lower() not in query.lower():
                     continue
@@ -916,7 +925,12 @@ def main():
 
                 col_btn, col_del = st.columns([0.82, 0.18])
                 with col_btn:
-                    if st.button(f"{short_query}\n_{time_str}_", key=f"chat_{rep_id}", use_container_width=True, type=btn_style):
+                    if st.button(
+                        f"{short_query}\n_{time_str}_",
+                        key=f"chat_{rep_id}",
+                        use_container_width=True,
+                        type=btn_style,
+                    ):
                         st.session_state["active_report_id"] = rep_id
                         st.session_state["chat_history"] = [
                             {"type": "user", "content": f"Research: {query}"},
@@ -967,7 +981,7 @@ def main():
     # ── Chat & Report History Initialization ───────────────────────────
     if not st.session_state.get("chat_history") and all_reports:
         st.session_state["chat_history"] = []
-        for rep_id, query, fpath, _ in all_reports:
+        for _rep_id, query, fpath, _ in all_reports:
             st.session_state["chat_history"].append({"type": "user", "content": f"Research: {query}"})
             st.session_state["chat_history"].append({"type": "report", "path": fpath})
 
@@ -975,7 +989,9 @@ def main():
         st.session_state["chat_history"] = []
 
     if "shown_reports" not in st.session_state:
-        st.session_state["shown_reports"] = {item.get("path") for item in st.session_state["chat_history"] if item.get("path")}
+        st.session_state["shown_reports"] = {
+            item.get("path") for item in st.session_state["chat_history"] if item.get("path")
+        }
 
     # Check for active in_progress workflow in DB
     if not st.session_state.get("is_researching"):
@@ -987,7 +1003,7 @@ def main():
 
     # Detect newly saved reports
     new_report_found = False
-    for rep_id, query, fpath, _ in all_reports:
+    for _rep_id, query, fpath, _ in all_reports:
         if fpath not in st.session_state["shown_reports"]:
             st.session_state["chat_history"].append({"type": "user", "content": f"Research: {query}"})
             st.session_state["chat_history"].append({"type": "report", "path": fpath})
@@ -1085,8 +1101,8 @@ def main():
             created_at = wf.get("created_at") if wf else None
             if created_at is not None:
                 if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=timezone.utc)
-                elapsed = max(0, int((datetime.now(timezone.utc) - created_at).total_seconds()))
+                    created_at = created_at.replace(tzinfo=UTC)
+                elapsed = max(0, int((datetime.now(UTC) - created_at).total_seconds()))
             else:
                 poll_count = st.session_state.get("poll_count", 0)
                 elapsed = poll_count * 2
@@ -1103,7 +1119,8 @@ def main():
                       <span class="stepper-title">🔄 Active Research Swarm: {stage_name}</span>
                     </div>
                     <div>
-                      <span style="font-size: 12px; color: #94a3b8; background: rgba(255,255,255,0.1); padding: 4px 10px; border-radius: 6px;">
+                      <span style="font-size: 12px; color: #94a3b8; background: rgba(255,255,255,0.1);
+                                   padding: 4px 10px; border-radius: 6px;">
                         ⏱ Elapsed: {elapsed}s
                       </span>
                     </div>
@@ -1175,11 +1192,15 @@ def main():
                     with st.container(border=True):
                         # Header with badges
                         checksum_badge_html = format_checksum_badge(checksum)
+                        safe_name = html.escape(path.name, quote=True)
                         st.markdown(
                             f"""
-                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                            <div style="display: flex; justify-content: space-between;
+                                        align-items: center; margin-bottom: 12px;">
                               <div>
-                                <span style="font-weight: 700; font-size: 16px; color: #0f172a;">📄 {html.escape(path.name, quote=True)}</span>
+                                <span style="font-weight: 700; font-size: 16px; color: #0f172a;">
+                                  📄 {safe_name}
+                                </span>
                               </div>
                               <div>
                                 <span class="meta-tag">📝 {word_count} words</span>
@@ -1207,7 +1228,8 @@ def main():
                             else:
                                 st.markdown(f"**Verified Academic Sources ({len(papers)} papers):**")
                                 for p_idx, paper in enumerate(papers):
-                                    pdf_badge = "📄 **PDF Available**" if str(paper.get("is_pdf")).lower() == "true" else "🔗 **Web Link**"
+                                    is_pdf = str(paper.get("is_pdf")).lower() == "true"
+                                    pdf_badge = "📄 **PDF Available**" if is_pdf else "🔗 **Web Link**"
                                     with st.container(border=True):
                                         st.markdown(f"**{p_idx+1}. [{paper['title']}]({paper['url']})**")
                                         st.caption(f"Target: `{paper['url']}` | Status: {pdf_badge}")

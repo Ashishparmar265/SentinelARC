@@ -37,7 +37,7 @@ except ImportError:
 __all__ = [
     "AsyncBaseAgent",
     "AsyncOrchestratorAgent",
-    "AsyncSearchAgent", 
+    "AsyncSearchAgent",
     "AsyncExtractionAgent",
     "AsyncFactCheckerAgent",
     "AsyncSynthesisAgent",

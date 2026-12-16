@@ -13,7 +13,6 @@ import logging
 import os
 import signal
 import sys
-from typing import Dict, Optional, Type
 
 from dotenv import load_dotenv
 
@@ -30,7 +29,7 @@ from .message_bus.rabbitmq_bus import RabbitMQBus
 
 logger = logging.getLogger(__name__)
 
-AGENT_CLASSES: Dict[str, Type[AsyncBaseAgent]] = {
+AGENT_CLASSES: dict[str, type[AsyncBaseAgent]] = {
     "orchestrator": AsyncOrchestratorAgent,
     "search_agent": AsyncSearchAgent,
     "extraction_agent": AsyncExtractionAgent,
@@ -50,7 +49,7 @@ def build_agent(agent_name: str, message_bus) -> AsyncBaseAgent:
     return cls(agent_name, message_bus)
 
 
-async def run_worker(agent_name: str, stop_event: Optional[asyncio.Event] = None) -> None:
+async def run_worker(agent_name: str, stop_event: asyncio.Event | None = None) -> None:
     """Connect to RabbitMQ, start the requested agent worker, and run until stopped."""
     load_dotenv()
     init_db()
@@ -65,7 +64,7 @@ async def run_worker(agent_name: str, stop_event: Optional[asyncio.Event] = None
         raise RuntimeError(f"Worker '{agent_name}' failed to connect to RabbitMQ.")
 
     agent = build_agent(agent_name, bus)
-    metrics_task: Optional[asyncio.Task] = None
+    metrics_task: asyncio.Task | None = None
 
     if stop_event is None:
         stop_event = asyncio.Event()

@@ -1,18 +1,19 @@
 """Part 3: Orchestrator state machine tests via FakeMessageBus (happy path + failure & timeout at every stage)."""
 
 from pathlib import Path
+
 import pytest
 from freezegun import freeze_time
 
-from tests.conftest import FakeMessageBus
-from src.agents.async_orchestrator import AsyncOrchestratorAgent
-from src.agents.async_search_agent import AsyncSearchAgent
 from src.agents.async_extraction_agent import AsyncExtractionAgent
 from src.agents.async_fact_checker_agent import AsyncFactCheckerAgent
-from src.agents.async_synthesis_agent import AsyncSynthesisAgent
 from src.agents.async_file_save_agent import AsyncFileSaveAgent
-from src.database import SessionLocal, Report, Workflow
+from src.agents.async_orchestrator import AsyncOrchestratorAgent
+from src.agents.async_search_agent import AsyncSearchAgent
+from src.agents.async_synthesis_agent import AsyncSynthesisAgent
+from src.database import Report, SessionLocal, Workflow
 from src.protocols.acp_schema import ACPMessage, ACPMsgType, StatusUpdatePayload
+from tests.conftest import FakeMessageBus
 
 
 async def _wire_swarm(bus: FakeMessageBus):
@@ -43,7 +44,8 @@ async def test_orchestrator_happy_path_end_to_end(tmp_path, monkeypatch, mock_gr
             "## 4. ⚖️ Key Debates, Trade-Offs & Disagreements\nDebates.\n\n"
             "## 5. 🚀 Future Directions & Real-World Challenges\nFuture."
         ),
-        "NLI_VERDICT: ENTAILMENT\nNLI_CONFIDENCE: 0.92\nNUMERICAL_MATCH: True\nGROUNDING_QUOTE: 95.4% accuracy\nREASONING: Grounded.",
+        "NLI_VERDICT: ENTAILMENT\nNLI_CONFIDENCE: 0.92\nNUMERICAL_MATCH: True\n"
+        "GROUNDING_QUOTE: 95.4% accuracy\nREASONING: Grounded.",
     ])
 
     swarm = await _wire_swarm(bus)

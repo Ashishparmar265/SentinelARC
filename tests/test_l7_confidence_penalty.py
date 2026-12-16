@@ -14,7 +14,9 @@ from src.protocols.acp_schema import ACPMsgType
         (0.1, 0.02),
     ],
 )
-async def test_contradiction_penalty_only_lowers_score(base_score, expected, fake_bus, mock_groq, mock_http, monkeypatch):
+async def test_contradiction_penalty_only_lowers_score(
+    base_score, expected, fake_bus, mock_groq, mock_http, monkeypatch
+):
     agent = AsyncFactCheckerAgent("fact_checker_agent", fake_bus, {})
 
     async def _fake_nli(premise, hypothesis, benchmarks=None):

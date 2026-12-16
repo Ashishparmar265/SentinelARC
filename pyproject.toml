@@ -1,0 +1,14 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [
+    ".venv",
+    "private-notes",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# tests/conftest.py must configure DATABASE_URL before src.database creates the SQLAlchemy engine.
+"tests/conftest.py" = ["E402"]

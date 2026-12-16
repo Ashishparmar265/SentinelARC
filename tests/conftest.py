@@ -9,18 +9,17 @@ Provides:
 - Network safety guard blocking external TCP sockets (`block_external_network`, autouse)
 """
 
-import asyncio
 import inspect
 import io
-import json
 import os
 import re
 import socket
 import sys
 import tempfile
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -40,7 +39,9 @@ import src.database as db_mod
 from src.protocols.acp_schema import ACPMessage, ACPMsgType
 
 
-def make_sample_pdf_bytes(text: str = "Empirical evaluation achieves 95.4% accuracy on standard benchmarks. " * 12) -> bytes:
+def make_sample_pdf_bytes(
+    text: str = "Empirical evaluation achieves 95.4% accuracy on standard benchmarks. " * 12,
+) -> bytes:
     """Build a minimal valid in-memory PDF containing extractable text via reportlab."""
     from reportlab.lib.pagesizes import letter
     from reportlab.pdfgen import canvas
@@ -79,13 +80,13 @@ class FakeMessageBus:
     def __init__(self, auto_dispatch: bool = False):
         self.is_connected: bool = True
         self.auto_dispatch: bool = auto_dispatch
-        self.messages: List[ACPMessage] = []
+        self.messages: list[ACPMessage] = []
         self._queue: deque[ACPMessage] = deque()
-        self.agent_subscribers: Dict[str, Callable] = {}
-        self.topic_subscribers: Dict[str, Set[Callable]] = {}
+        self.agent_subscribers: dict[str, Callable] = {}
+        self.topic_subscribers: dict[str, set[Callable]] = {}
 
     @property
-    def sent_messages(self) -> List[ACPMessage]:
+    def sent_messages(self) -> list[ACPMessage]:
         return self.messages
 
     async def connect(self) -> bool:
@@ -101,10 +102,10 @@ class FakeMessageBus:
     async def unsubscribe_agent(self, agent_id: str):
         self.agent_subscribers.pop(agent_id, None)
 
-    async def subscribe_topic(self, topic: str, callback: Callable, subscriber_id: Optional[str] = None):
+    async def subscribe_topic(self, topic: str, callback: Callable, subscriber_id: str | None = None):
         self.topic_subscribers.setdefault(topic, set()).add(callback)
 
-    async def unsubscribe_topic(self, topic: str, callback: Optional[Callable] = None, subscriber_id: Optional[str] = None):
+    async def unsubscribe_topic(self, topic: str, callback: Callable | None = None, subscriber_id: str | None = None):
         if topic in self.topic_subscribers and callback is not None:
             self.topic_subscribers[topic].discard(callback)
 
@@ -137,10 +138,10 @@ class FakeMessageBus:
             await self.dispatch(msg)
             steps += 1
 
-    def messages_to(self, receiver_id: str) -> List[ACPMessage]:
+    def messages_to(self, receiver_id: str) -> list[ACPMessage]:
         return [m for m in self.messages if m.receiver_id == receiver_id]
 
-    def messages_of_type(self, msg_type: ACPMsgType) -> List[ACPMessage]:
+    def messages_of_type(self, msg_type: ACPMsgType) -> list[ACPMessage]:
         return [m for m in self.messages if m.msg_type == msg_type]
 
     def clear(self):
@@ -202,14 +203,14 @@ class MockGroqController:
     def __init__(self, default_text: str):
         self.default_text = default_text
         self.responses_queue: deque[Any] = deque()
-        self.error: Optional[Exception] = None
-        self.calls: List[Dict[str, Any]] = []
+        self.error: Exception | None = None
+        self.calls: list[dict[str, Any]] = []
 
     def set_response(self, text: str):
         self.default_text = text
         self.error = None
 
-    def queue_responses(self, items: List[Any]):
+    def queue_responses(self, items: list[Any]):
         self.responses_queue = deque(items)
 
     def set_error(self, exc: Exception):

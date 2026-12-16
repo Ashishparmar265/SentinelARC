@@ -13,30 +13,28 @@ Features:
 - LLM relevance filter via Groq Qwen/GPT-OSS (final sort by anchor status and citation velocity)
 """
 
-import logging
 import asyncio
-import requests
+import hashlib
+import json
+import logging
 import os
 import re
-import json
-import hashlib
 import sqlite3
-import xml.etree.ElementTree as ET
 from contextlib import closing
-from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
+from typing import Any
 
-from .async_base_agent import AsyncBaseAgent, get_scholarly_user_agent
+import defusedxml.ElementTree as ET
+import requests
+
 from ..database import get_cache_ttl_hours, get_sqlite_path, is_cache_fresh, utc_timestamp_str
-from ..protocols.acp_schema import (
-    ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload,
-    DataSubmitPayload
-)
+from ..protocols.acp_schema import ACPMessage, ACPMsgType, DataSubmitPayload, StatusUpdatePayload, TaskAssignPayload
+from .async_base_agent import AsyncBaseAgent, get_scholarly_user_agent
 
 logger = logging.getLogger(__name__)
 
 
-def reconstruct_openalex_abstract(inverted_index: Optional[Dict]) -> str:
+def reconstruct_openalex_abstract(inverted_index: dict | None) -> str:
     """Reconstruct human-readable abstract from OpenAlex inverted index."""
     if not inverted_index or not isinstance(inverted_index, dict):
         return ""
@@ -50,7 +48,7 @@ def reconstruct_openalex_abstract(inverted_index: Optional[Dict]) -> str:
 class AsyncSearchAgent(AsyncBaseAgent):
     """
     Advanced Academic Literature Discovery Authority.
-    
+
     Capabilities:
     - Multi-source parallel ingestion (OpenAlex, Semantic Scholar, arXiv, PubMed)
     - LLM query expansion for high-recall scientific discovery
@@ -61,11 +59,14 @@ class AsyncSearchAgent(AsyncBaseAgent):
     - Strict timeout guards (4.5s) preventing slow upstream stalls
     """
 
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+    def __init__(self, agent_id: str, message_bus, mcp_servers: dict[str, str] | None = None):
         super().__init__(agent_id, message_bus, mcp_servers or {})
         self.orchestrator_id = "orchestrator"
         self._init_search_cache()
-        logger.info(f"[{self.agent_id}] 🚀 Multi-Source Academic Search Agent Initialized (LLM Query Expansion + Cache + Citation Tree)")
+        logger.info(
+            f"[{self.agent_id}] 🚀 Multi-Source Academic Search Agent Initialized "
+            "(LLM Query Expansion + Cache + Citation Tree)"
+        )
 
     def _init_search_cache(self):
         """Initialize SQLite search cache table."""
@@ -83,7 +84,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Search cache init notice: {e}")
 
-    def _check_cache(self, query: str) -> Optional[List[Dict[str, Any]]]:
+    def _check_cache(self, query: str) -> list[dict[str, Any]] | None:
         """Check if identical non-empty query result exists within configured TTL."""
         try:
             target_db = get_sqlite_path()
@@ -100,14 +101,17 @@ class AsyncSearchAgent(AsyncBaseAgent):
                     ttl_hours = get_cache_ttl_hours("SEARCH_CACHE_TTL_HOURS", 24.0)
                     papers = json.loads(results_json) if results_json else []
                     if papers and is_cache_fresh(created_at, ttl_hours):
-                        logger.info(f"[{self.agent_id}] ⚡ Cache HIT for query '{query[:40]}' ({len(papers)} papers cached).")
+                        logger.info(
+                            f"[{self.agent_id}] ⚡ Cache HIT for query '{query[:40]}' "
+                            f"({len(papers)} papers cached)."
+                        )
                         return papers
                     cursor.execute("DELETE FROM search_cache WHERE query_hash = ?", (q_hash,))
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Cache lookup error: {e}")
         return None
 
-    def _save_cache(self, query: str, papers: List[Dict[str, Any]], degraded: bool = False):
+    def _save_cache(self, query: str, papers: list[dict[str, Any]], degraded: bool = False):
         """Save non-empty, non-degraded search candidates to SQLite cache."""
         if not papers or degraded:
             logger.debug(
@@ -119,13 +123,14 @@ class AsyncSearchAgent(AsyncBaseAgent):
             q_hash = hashlib.sha256(query.strip().lower().encode()).hexdigest()
             with closing(sqlite3.connect(target_db, timeout=5)) as conn, conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO search_cache (query_hash, query, results_json, created_at) VALUES (?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO search_cache "
+                    "(query_hash, query, results_json, created_at) VALUES (?, ?, ?, ?)",
                     (q_hash, query.strip().lower(), json.dumps(papers), utc_timestamp_str())
                 )
         except Exception as e:
             logger.debug(f"[{self.agent_id}] Cache store error: {e}")
 
-    def _extract_year_filter(self, query: str) -> Optional[int]:
+    def _extract_year_filter(self, query: str) -> int | None:
         """Detect explicit year constraints in user query (e.g., 'since 2023', 'after 2022', '2024')."""
         since_match = re.search(r'(?:since|after|from)\s+(20\d{2})', query, re.IGNORECASE)
         if since_match:
@@ -133,7 +138,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 return int(since_match.group(1))
             except ValueError:
                 pass
-        
+
         explicit_year = re.search(r'\b(202[0-6])\b', query)
         if explicit_year:
             try:
@@ -152,7 +157,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
         except Exception as e:
             logger.error(f"[{self.agent_id}] Error handling message: {e}", exc_info=True)
 
-    async def _perform_multi_source_search(self, task_data: Dict):
+    async def _perform_multi_source_search(self, task_data: dict):
         query = task_data.get("query", "").strip()
         task_id = task_data.get("task_id", "unknown")
         strategy = task_data.get("strategy", "standard")
@@ -202,8 +207,11 @@ class AsyncSearchAgent(AsyncBaseAgent):
             logger.info(f"[{self.agent_id}] 📅 Year filter extracted: >= {year_filter}")
 
         # Step 3: Multi-Source Parallel Fetch with Strict Timeout Guards (4.5s)
-        logger.info(f"[{self.agent_id}] ⚡ Executing Multi-Source Parallel Academic Gather (OpenAlex, S2, arXiv, PubMed)...")
-        
+        logger.info(
+            f"[{self.agent_id}] ⚡ Executing Multi-Source Parallel Academic Gather "
+            "(OpenAlex, S2, arXiv, PubMed)..."
+        )
+
         async def fetch_openalex_guarded():
             try:
                 res = await asyncio.wait_for(
@@ -218,7 +226,9 @@ class AsyncSearchAgent(AsyncBaseAgent):
         async def fetch_semantic_guarded():
             try:
                 res = await asyncio.wait_for(
-                    self._fetch_semantic_scholar_async(expanded_query, limit=12, min_year=year_filter, raise_on_error=True),
+                    self._fetch_semantic_scholar_async(
+                        expanded_query, limit=12, min_year=year_filter, raise_on_error=True
+                    ),
                     timeout=4.5,
                 )
                 return res, True
@@ -229,7 +239,9 @@ class AsyncSearchAgent(AsyncBaseAgent):
         async def fetch_arxiv_guarded():
             try:
                 res = await asyncio.wait_for(
-                    asyncio.to_thread(self._fetch_arxiv_sync, expanded_query, limit=10, min_year=year_filter, raise_on_error=True),
+                    asyncio.to_thread(
+                        self._fetch_arxiv_sync, expanded_query, limit=10, min_year=year_filter, raise_on_error=True
+                    ),
                     timeout=4.5,
                 )
                 return res, True
@@ -240,7 +252,9 @@ class AsyncSearchAgent(AsyncBaseAgent):
         async def fetch_pubmed_guarded():
             try:
                 res = await asyncio.wait_for(
-                    asyncio.to_thread(self._fetch_pubmed_sync, expanded_query, limit=6, min_year=year_filter, raise_on_error=True),
+                    asyncio.to_thread(
+                        self._fetch_pubmed_sync, expanded_query, limit=6, min_year=year_filter, raise_on_error=True
+                    ),
                     timeout=4.5,
                 )
                 return res, True
@@ -249,14 +263,14 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 return [], False
 
         results_tuple = await asyncio.gather(
-            fetch_openalex_guarded(), 
-            fetch_semantic_guarded(), 
-            fetch_arxiv_guarded(), 
-            fetch_pubmed_guarded(), 
+            fetch_openalex_guarded(),
+            fetch_semantic_guarded(),
+            fetch_arxiv_guarded(),
+            fetch_pubmed_guarded(),
             return_exceptions=True
         )
 
-        papers: List[Dict[str, Any]] = []
+        papers: list[dict[str, Any]] = []
         seen_titles = set()
         degraded = False
 
@@ -285,7 +299,9 @@ class AsyncSearchAgent(AsyncBaseAgent):
         for p in papers:
             pub_year = p.get("year")
             try:
-                pub_year_int = int(str(pub_year)[:4]) if pub_year and str(pub_year)[:4].isdigit() else (current_year - 1)
+                pub_year_int = (
+                    int(str(pub_year)[:4]) if pub_year and str(pub_year)[:4].isdigit() else (current_year - 1)
+                )
             except Exception:
                 pub_year_int = current_year - 1
 
@@ -298,7 +314,10 @@ class AsyncSearchAgent(AsyncBaseAgent):
             p["is_anchor"] = is_anchor
             if is_anchor:
                 anchor_candidates.append(p)
-                logger.info(f"[{self.agent_id}] 🏆 Anchor paper identified: '{p.get('title')}' (Citations: {citations}, Velocity: {p['citation_velocity']}/yr)")
+                logger.info(
+                    f"[{self.agent_id}] 🏆 Anchor paper identified: '{p.get('title')}' "
+                    f"(Citations: {citations}, Velocity: {p['citation_velocity']}/yr)"
+                )
 
         # Step 5: Automated 1-Hop Citation Graph Expansion for Top Anchor
         if anchor_candidates:
@@ -306,7 +325,10 @@ class AsyncSearchAgent(AsyncBaseAgent):
             openalex_id = top_anchor.get("paperId")
             if openalex_id and "openalex.org/W" in str(openalex_id):
                 clean_id = openalex_id.split("/")[-1]
-                logger.info(f"[{self.agent_id}] 🔗 Expanding 1-Hop citation tree for anchor: {top_anchor.get('title')[:40]} ({clean_id})...")
+                logger.info(
+                    f"[{self.agent_id}] 🔗 Expanding 1-Hop citation tree for anchor: "
+                    f"{top_anchor.get('title')[:40]} ({clean_id})..."
+                )
                 descendants = await self._fetch_openalex_citations_async(clean_id, limit=2)
                 for d in descendants:
                     d_title = d.get("title", "").strip().lower()
@@ -328,7 +350,8 @@ class AsyncSearchAgent(AsyncBaseAgent):
 
                 filter_prompt = (
                     f"You are an academic reviewer selecting papers for: '{query}'.\n"
-                    "Output ONLY a valid JSON array of integer IDs for papers directly relevant to answering the query. "
+                    "Output ONLY a valid JSON array of integer IDs for papers directly "
+                    "relevant to answering the query. "
                     "Example: [0, 2, 4]\n\n"
                     f"{paper_snippets}"
                 )
@@ -409,14 +432,20 @@ class AsyncSearchAgent(AsyncBaseAgent):
 
         return expanded_query
 
-    async def _fetch_openalex_async(self, search_query: str, limit: int = 12, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
+    async def _fetch_openalex_async(
+        self,
+        search_query: str,
+        limit: int = 12,
+        min_year: int | None = None,
+        raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
         """Fetch papers from OpenAlex (250M+ open catalog)."""
         clean_query = search_query.replace('"', '').replace(' AND ', ' ').replace(' OR ', ' ')
         url = "https://api.openalex.org/works"
         params = {"search": clean_query, "per_page": limit}
         if min_year:
             params["filter"] = f"publication_year:>{min_year - 1}"
-            
+
         headers = {"User-Agent": get_scholarly_user_agent()}
 
         try:
@@ -434,7 +463,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 year = w.get("publication_year") or "Unknown"
                 abstract = reconstruct_openalex_abstract(w.get("abstract_inverted_index"))
                 cites = w.get("cited_by_count", 0) or 0
-                
+
                 open_access = w.get("open_access", {})
                 oa_url = open_access.get("oa_url")
                 doi_url = w.get("doi")
@@ -459,7 +488,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 raise
         return []
 
-    async def _fetch_openalex_citations_async(self, openalex_id: str, limit: int = 2) -> List[Dict[str, Any]]:
+    async def _fetch_openalex_citations_async(self, openalex_id: str, limit: int = 2) -> list[dict[str, Any]]:
         """Fetch top descendant works that cite the given OpenAlex ID to build 1-hop lineage."""
         url = "https://api.openalex.org/works"
         params = {"filter": f"cites:{openalex_id}", "sort": "cited_by_count:desc", "per_page": limit}
@@ -475,7 +504,10 @@ class AsyncSearchAgent(AsyncBaseAgent):
                     descendants.append({
                         "paperId": w.get("id"),
                         "title": title,
-                        "authors": [{"name": a.get("author", {}).get("display_name", "Unknown")} for a in w.get("authorships", [])],
+                        "authors": [
+                            {"name": a.get("author", {}).get("display_name", "Unknown")}
+                            for a in w.get("authorships", [])
+                        ],
                         "year": str(w.get("publication_year", "Unknown")),
                         "abstract": abstract if abstract else f"Influential citing work for anchor paper: {title}",
                         "citationCount": w.get("cited_by_count", 0) or 0,
@@ -488,13 +520,23 @@ class AsyncSearchAgent(AsyncBaseAgent):
             logger.debug(f"[{self.agent_id}] Lineage citation fetch notice: {e}")
         return []
 
-    async def _fetch_semantic_scholar_async(self, search_query: str, limit: int = 12, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
+    async def _fetch_semantic_scholar_async(
+        self,
+        search_query: str,
+        limit: int = 12,
+        min_year: int | None = None,
+        raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
         """Fetch papers from Semantic Scholar with exponential retry."""
         url = "https://api.semanticscholar.org/graph/v1/paper/search"
-        params = {"query": search_query, "limit": limit, "fields": "title,authors,year,abstract,venue,citationCount,openAccessPdf,url"}
+        params = {
+            "query": search_query,
+            "limit": limit,
+            "fields": "title,authors,year,abstract,venue,citationCount,openAccessPdf,url",
+        }
         if min_year:
             params["year"] = f"{min_year}-"
-            
+
         headers = {}
         api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
         if api_key:
@@ -518,7 +560,13 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 raise
         return []
 
-    def _fetch_arxiv_sync(self, search_query: str, limit: int = 10, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
+    def _fetch_arxiv_sync(
+        self,
+        search_query: str,
+        limit: int = 10,
+        min_year: int | None = None,
+        raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
         """Fetch preprints from arXiv."""
         try:
             safe_query = search_query.replace('"', '').replace(' AND ', ' ').replace(' OR ', ' ')
@@ -536,7 +584,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 a_el = entry.find('atom:summary', ns)
                 u_el = entry.find('atom:id', ns)
                 p_el = entry.find('atom:published', ns)
-                
+
                 pub_year = p_el.text[:4] if p_el is not None else "Unknown"
                 if min_year and pub_year.isdigit() and int(pub_year) < min_year:
                     continue
@@ -549,7 +597,10 @@ class AsyncSearchAgent(AsyncBaseAgent):
 
                 papers.append({
                     "title": t_el.text.strip().replace('\n', ' ') if t_el is not None else "Unknown Title",
-                    "authors": [{"name": author.find('atom:name', ns).text} for author in entry.findall('atom:author', ns)],
+                    "authors": [
+                        {"name": author.find('atom:name', ns).text}
+                        for author in entry.findall('atom:author', ns)
+                    ],
                     "year": pub_year,
                     "abstract": a_el.text.strip().replace('\n', ' ') if a_el is not None else "No abstract",
                     "url": pdf_link or (u_el.text if u_el is not None else ""),
@@ -564,7 +615,13 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 raise
         return []
 
-    def _fetch_pubmed_sync(self, search_query: str, limit: int = 6, min_year: Optional[int] = None, raise_on_error: bool = False) -> List[Dict[str, Any]]:
+    def _fetch_pubmed_sync(
+        self,
+        search_query: str,
+        limit: int = 6,
+        min_year: int | None = None,
+        raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
         """Fetch biomedical research from PubMed / NCBI."""
         try:
             safe_query = search_query.replace('"', '').replace(' AND ', ' ').replace(' OR ', ' ')
@@ -572,7 +629,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
             params = {"db": "pubmed", "term": safe_query, "retmax": limit, "retmode": "json"}
             if min_year:
                 params["mindate"] = f"{min_year}/01/01"
-                
+
             resp1 = requests.get(url, params=params, timeout=4.0)
             if resp1.status_code != 200:
                 if raise_on_error:
@@ -581,10 +638,10 @@ class AsyncSearchAgent(AsyncBaseAgent):
             id_list = resp1.json().get("esearchresult", {}).get("idlist", [])
             if not id_list:
                 return []
-            
+
             resp2 = requests.get(
-                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi", 
-                params={"db": "pubmed", "id": ",".join(id_list), "retmode": "json"}, 
+                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+                params={"db": "pubmed", "id": ",".join(id_list), "retmode": "json"},
                 timeout=4.0
             )
             if resp2.status_code != 200:
@@ -612,7 +669,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
                 raise
         return []
 
-    async def _fetch_crossref_doi_async(self, doi: str) -> Optional[Dict[str, Any]]:
+    async def _fetch_crossref_doi_async(self, doi: str) -> dict[str, Any] | None:
         """Directly resolve DOI via Crossref API."""
         url = f"https://api.crossref.org/works/{doi}"
         headers = {"User-Agent": get_scholarly_user_agent()}
@@ -621,7 +678,10 @@ class AsyncSearchAgent(AsyncBaseAgent):
             if resp.status_code == 200:
                 msg = resp.json().get("message", {})
                 title = msg.get("title", ["Unknown Title"])[0]
-                authors = [{"name": f"{a.get('given', '')} {a.get('family', '')}".strip()} for a in msg.get("author", [])]
+                authors = [
+                    {"name": f"{a.get('given', '')} {a.get('family', '')}".strip()}
+                    for a in msg.get("author", [])
+                ]
                 year = "Unknown"
                 if "issued" in msg and "date-parts" in msg["issued"]:
                     year = str(msg["issued"]["date-parts"][0][0])
@@ -642,7 +702,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
             logger.warning(f"[{self.agent_id}] Crossref DOI lookup failed: {e}")
         return None
 
-    async def _submit_results(self, papers: List[Dict[str, Any]], query: str, task_id: str):
+    async def _submit_results(self, papers: list[dict[str, Any]], query: str, task_id: str):
         """Build structured results and send DATA_SUBMIT message to Orchestrator."""
         results = []
         content_parts = []
@@ -657,7 +717,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
             velocity = p.get("citation_velocity", 0.0)
             is_anchor = p.get("is_anchor", False)
             source_engine = p.get("source", "Academic Catalog")
-            
+
             open_pdf = p.get("openAccessPdf", {})
             pdf_url = open_pdf.get("url") if isinstance(open_pdf, dict) else None
             primary_url = pdf_url or p.get("url") or ""
@@ -682,7 +742,8 @@ class AsyncSearchAgent(AsyncBaseAgent):
             content_parts.append(
                 f"**Title**: {title}{anchor_badge}{lineage_badge}\n"
                 f"**Authors**: {authors}\n"
-                f"**Year**: {year} | **Citations**: {citations} (Velocity: {velocity}/yr) | **Source**: {source_engine}\n"
+                f"**Year**: {year} | **Citations**: {citations} "
+                f"(Velocity: {velocity}/yr) | **Source**: {source_engine}\n"
                 f"**Abstract**: {abstract[:300]}...\n"
                 f"**Link**: {primary_url}\n"
                 f"---\n"

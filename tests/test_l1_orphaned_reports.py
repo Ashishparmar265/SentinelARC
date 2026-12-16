@@ -1,6 +1,7 @@
 """Tests for L1: never assign orphaned reports to user 1 on invalid user_id."""
 
 import sqlite3
+
 import pytest
 
 from src.agents.async_file_save_agent import AsyncFileSaveAgent

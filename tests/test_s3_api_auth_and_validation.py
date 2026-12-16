@@ -63,7 +63,13 @@ def test_general_chat_auth_model_allowlist_and_limits(configured_api, monkeypatc
     headers = {"X-Internal-Key": "super-secret-internal-key"}
 
     # Auth required
-    assert client.post("/general_chat", json={"query": "hi", "model": "qwen/qwen3.8-27b", "history": [], "user_id": 1}).status_code == 401
+    assert (
+        client.post(
+            "/general_chat",
+            json={"query": "hi", "model": "qwen/qwen3.8-27b", "history": [], "user_id": 1},
+        ).status_code
+        == 401
+    )
 
     # Disallowed model -> 400
     bad_model = client.post(

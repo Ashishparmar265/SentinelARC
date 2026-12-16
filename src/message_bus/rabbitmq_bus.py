@@ -13,7 +13,8 @@ import asyncio
 import inspect
 import logging
 import os
-from typing import Any, Callable, Dict, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 import aio_pika
 from aio_pika import DeliveryMode, ExchangeType, Message
@@ -30,7 +31,7 @@ class RabbitMQBus:
     def __init__(
         self,
         rabbitmq_url: str,
-        prefetch_count: Optional[int] = None,
+        prefetch_count: int | None = None,
         max_connection_attempts: int = 5,
         base_reconnect_delay: float = 1.0,
         max_reconnect_delay: float = 30.0,
@@ -46,8 +47,8 @@ class RabbitMQBus:
         self.base_reconnect_delay = max(0.0, base_reconnect_delay)
         self.max_reconnect_delay = max(self.base_reconnect_delay, max_reconnect_delay)
 
-        self.connection: Optional[aio_pika.abc.AbstractRobustConnection] = None
-        self.channel: Optional[aio_pika.abc.AbstractChannel] = None
+        self.connection: aio_pika.abc.AbstractRobustConnection | None = None
+        self.channel: aio_pika.abc.AbstractChannel | None = None
         self.is_connected = False
 
         # Exchange & DLQ topology names
@@ -59,12 +60,12 @@ class RabbitMQBus:
         self._direct_exchange = None
         self._dlx_exchange = None
         self._dlq_queue = None
-        self._topic_exchanges: Dict[str, Any] = {}
+        self._topic_exchanges: dict[str, Any] = {}
 
         # Registered subscriptions: preserved across reconnects
-        self.agent_subscribers: Dict[str, Callable] = {}
-        self.topic_subscribers: Dict[str, Dict[str, Callable]] = {}
-        self._consumer_handles: Dict[str, Tuple[Any, str]] = {}
+        self.agent_subscribers: dict[str, Callable] = {}
+        self.topic_subscribers: dict[str, dict[str, Callable]] = {}
+        self._consumer_handles: dict[str, tuple[Any, str]] = {}
 
         self._connection_attempts = 0
 
@@ -297,7 +298,7 @@ class RabbitMQBus:
         self,
         topic: str,
         callback: Callable,
-        subscriber_id: Optional[str] = None,
+        subscriber_id: str | None = None,
     ):
         """Subscribe to a dedicated ACP topic exchange via a durable queue."""
         if not self.is_connected:
@@ -322,8 +323,8 @@ class RabbitMQBus:
     async def unsubscribe_topic(
         self,
         topic: str,
-        callback: Optional[Callable] = None,
-        subscriber_id: Optional[str] = None,
+        callback: Callable | None = None,
+        subscriber_id: str | None = None,
     ):
         """Cancel topic queue consumer(s)."""
         subs = self.topic_subscribers.get(topic)
@@ -345,7 +346,7 @@ class RabbitMQBus:
         if not subs:
             self.topic_subscribers.pop(topic, None)
 
-    def get_connection_status(self) -> Dict[str, Any]:
+    def get_connection_status(self) -> dict[str, Any]:
         """Return connection status and subscription metrics."""
         return {
             "connected": self.is_connected,

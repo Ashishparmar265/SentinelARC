@@ -1,6 +1,7 @@
 """Tests for L4: Streamlit stepper driven by real workflows DB stage/status."""
 
 from pathlib import Path
+
 import pytest
 
 import src.database as db_mod

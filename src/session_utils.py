@@ -1,7 +1,7 @@
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from src.database import SessionLocal, UserSession
 
@@ -10,13 +10,13 @@ DEFAULT_SESSION_TTL_SECONDS = 12 * 3600
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
-def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+def _as_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
 def hash_session_token(token: str) -> str:
@@ -27,7 +27,7 @@ def hash_session_token(token: str) -> str:
 def create_session(
     user_id: int,
     remember_me: bool = True,
-    ttl_seconds: Optional[int] = None,
+    ttl_seconds: int | None = None,
 ) -> str:
     """Create a new expiring session storing SHA-256(token) and return raw token."""
     db = SessionLocal()
@@ -52,7 +52,7 @@ def create_session(
         db.close()
 
 
-def verify_session(token: str) -> Optional[Dict[str, Any]]:
+def verify_session(token: str) -> dict[str, Any] | None:
     """Verify raw session token against hashed DB record and expiration timestamp."""
     if not token:
         return None

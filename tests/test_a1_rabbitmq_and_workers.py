@@ -1,7 +1,7 @@
 """Tests for A1 (Path A): real aio-pika RabbitMQBus, src.worker entrypoint, and SQLite orchestrator continuity."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import aio_pika
 import pytest
@@ -261,7 +261,9 @@ async def test_orchestrator_state_lives_in_sqlite_across_worker_restarts(temp_db
             msg_type=ACPMsgType.DATA_SUBMIT,
             payload=DataSubmitPayload(
                 data_type="search_results",
-                data={"results": [{"title": "Paxos Paper", "url": "https://example.org/paxos", "abstract": "Consensus"}]},
+                data={
+                    "results": [{"title": "Paxos Paper", "url": "https://example.org/paxos", "abstract": "Consensus"}]
+                },
                 task_id="t_restart_1",
             ).model_dump(),
         )
@@ -282,7 +284,9 @@ async def test_orchestrator_state_lives_in_sqlite_across_worker_restarts(temp_db
                 msg_type=ACPMsgType.DATA_SUBMIT,
                 payload=DataSubmitPayload(
                     data_type="extracted_content_batch",
-                    data={"items": [{"title": "Paxos Paper", "url": "https://example.org/paxos", "content": "Full text"}]},
+                    data={
+                        "items": [{"title": "Paxos Paper", "url": "https://example.org/paxos", "content": "Full text"}]
+                    },
                     task_id="t_restart_1",
                 ).model_dump(),
             )

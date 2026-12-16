@@ -7,26 +7,30 @@ atomic writes with SHA-256 integrity checks, metadata sidecar creation, multi-fo
 and database record insertion.
 """
 
+import hashlib
 import html
 import json
 import logging
 import os
 import re
-import hashlib
 import sqlite3
 import tempfile
 import uuid
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Any
 
-from .async_base_agent import AsyncBaseAgent
 from ..database import get_sqlite_path
 from ..protocols.acp_schema import (
-    ACPMessage, ACPMsgType, TaskAssignPayload, StatusUpdatePayload, 
-    DataSubmitPayload, LogBroadcastPayload
+    ACPMessage,
+    ACPMsgType,
+    DataSubmitPayload,
+    LogBroadcastPayload,
+    StatusUpdatePayload,
+    TaskAssignPayload,
 )
+from .async_base_agent import AsyncBaseAgent
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +38,7 @@ logger = logging.getLogger(__name__)
 class AsyncFileSaveAgent(AsyncBaseAgent):
     """
     Asynchronous agent that handles secure file persistence and metadata registration.
-    
+
     Responsibilities:
     - Path resolution: Standardized timestamped directory schemes (output/reports/{user_id}/...)
     - Allowed-root boundary validation (preventing traversal and symlink escapes)
@@ -44,13 +48,13 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
     - Multi-format HTML report generation
     - SQLite Report registration in sentinelarc.db
     """
-    
-    def __init__(self, agent_id: str, message_bus, mcp_servers: Optional[Dict[str, str]] = None):
+
+    def __init__(self, agent_id: str, message_bus, mcp_servers: dict[str, str] | None = None):
         super().__init__(agent_id, message_bus, mcp_servers or {})
-        
+
         self.orchestrator_id = "orchestrator"
         logger.info(f"[{self.agent_id}] Async File Save Agent initialized")
-    
+
     async def handle_message(self, message: ACPMessage):
         """Handle incoming ACP messages."""
         try:
@@ -60,7 +64,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
                 logger.warning(f"[{self.agent_id}] Unhandled message type: {message.msg_type.value}")
         except Exception as e:
             logger.error(f"[{self.agent_id}] Error handling message: {e}", exc_info=True)
-    
+
     async def _handle_task_assignment(self, message: ACPMessage):
         """Handle file save task assignments."""
         try:
@@ -77,20 +81,20 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
                 pass
             logger.error(f"[{self.agent_id}] Error in task assignment: {e}", exc_info=True)
             await self._send_error_status(str(e), task_id)
-    
-    def _write_atomic_direct(self, file_path: str, content: str) -> Tuple[int, str]:
+
+    def _write_atomic_direct(self, file_path: str, content: str) -> tuple[int, str]:
         """Direct atomic write fallback using temporary file and atomic replace."""
         target_path = Path(file_path).resolve()
         target_path.parent.mkdir(parents=True, exist_ok=True)
         content_bytes = content.encode("utf-8")
         checksum = hashlib.sha256(content_bytes).hexdigest()
-        
+
         with tempfile.NamedTemporaryFile("wb", dir=target_path.parent, delete=False, prefix=".tmp_") as tmp:
             tmp.write(content_bytes)
             tmp.flush()
             os.fsync(tmp.fileno())
             tmp_path = Path(tmp.name)
-            
+
         tmp_path.replace(target_path)
         return len(content_bytes), checksum
 
@@ -153,7 +157,13 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
     p {{ margin: 16px 0; }}
     code {{ background: #f3f4f6; color: #dc2626; padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }}
     pre {{ background: #1e293b; color: #f8fafc; padding: 16px; border-radius: 8px; overflow-x: auto; }}
-    blockquote {{ border-left: 4px solid #3b82f6; margin: 20px 0; padding-left: 16px; color: #4b5563; font-style: italic; }}
+    blockquote {{
+      border-left: 4px solid #3b82f6;
+      margin: 20px 0;
+      padding-left: 16px;
+      color: #4b5563;
+      font-style: italic;
+    }}
     a {{ color: #2563eb; text-decoration: none; font-weight: 500; }}
     a:hover {{ text-decoration: underline; }}
     .badge {{
@@ -170,19 +180,21 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
 </head>
 <body>
   <div class="container">
-    <div class="badge"><strong>SentinelARC Report</strong> | Query: {safe_query} | Generated: {safe_timestamp} | Task: {safe_task_id}</div>
+    <div class="badge">
+      <strong>SentinelARC Report</strong> | Query: {safe_query} | Generated: {safe_timestamp} | Task: {safe_task_id}
+    </div>
     {html_body}
   </div>
 </body>
 </html>"""
 
-    async def _save_file_securely(self, task_data: Dict[str, Any]):
+    async def _save_file_securely(self, task_data: dict[str, Any]):
         """Save report file securely, ensuring atomic writes, metadata sidecar, and DB registration."""
         task_id = task_data.get("task_id", "unknown")
         user_id = task_data.get("user_id", 0)
         query = task_data.get("query", "Academic Research Query")
         content = task_data.get("content", "")
-        
+
         # Self-contained file path generation if omitted
         file_path = task_data.get("file_path")
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -193,7 +205,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
             file_path = f"output/reports/{user_id}/research_report_{timestamp_str}_{suffix}.md"
 
         logger.info(f"[{self.agent_id}] Persisting report (task: {task_id}) -> {file_path}")
-        
+
         try:
             await self._send_status_update("file_save_starting", 10.0, task_id)
 
@@ -204,7 +216,10 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
             bytes_written, checksum = self._write_atomic_direct(file_path, content)
             saved_path = str(Path(file_path).resolve())
 
-            logger.info(f"[{self.agent_id}] ✅ Markdown saved: {saved_path} ({bytes_written} bytes, SHA-256: {checksum[:12]}...)")
+            logger.info(
+                f"[{self.agent_id}] ✅ Markdown saved: {saved_path} "
+                f"({bytes_written} bytes, SHA-256: {checksum[:12]}...)"
+            )
 
             # -----------------------------------------------------------------
             # 2. Companion Metadata Sidecar (.meta.json)
@@ -300,7 +315,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
             await self._send_error_status(error_msg, task_id)
 
     @staticmethod
-    def _parse_valid_user_id(user_id: Any) -> Optional[int]:
+    def _parse_valid_user_id(user_id: Any) -> int | None:
         """Return positive integer user_id or None if missing/invalid."""
         if isinstance(user_id, bool) or user_id is None:
             return None
@@ -317,13 +332,14 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
         query: str,
         file_size: int = 0,
         checksum: str = "",
-        meta_file_path: Optional[str] = None
+        meta_file_path: str | None = None
     ) -> bool:
         """Insert report metadata into SQLite database with schema compatibility."""
         uid = self._parse_valid_user_id(user_id)
         if uid is None:
             logger.error(
-                f"[{self.agent_id}] Invalid or missing user_id ({user_id!r}); skipping DB registration for '{file_path}'."
+                f"[{self.agent_id}] Invalid or missing user_id ({user_id!r}); "
+                f"skipping DB registration for '{file_path}'."
             )
             return False
 
@@ -335,33 +351,37 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
 
             with closing(sqlite3.connect(target_db, timeout=10)) as conn, conn:
                 cursor = conn.cursor()
-                
+
                 # Inspect columns to support both upgraded and legacy tables
                 cursor.execute("PRAGMA table_info(reports)")
                 cols = {row[1] for row in cursor.fetchall()}
 
                 if "checksum" in cols:
                     cursor.execute(
-                        """INSERT INTO reports 
-                           (user_id, file_path, query, file_size, checksum, meta_file_path, format, created_at) 
+                        """INSERT INTO reports
+                           (user_id, file_path, query, file_size, checksum, meta_file_path, format, created_at)
                            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
                         (uid, clean_rel_path, query, file_size, checksum, clean_meta_path, "markdown")
                     )
                 else:
                     cursor.execute(
-                        "INSERT INTO reports (user_id, file_path, query, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                        "INSERT INTO reports (user_id, file_path, query, created_at) "
+                        "VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
                         (uid, clean_rel_path, query)
                     )
-            logger.info(f"[{self.agent_id}] 🗄️ Database Report record registered via sqlite3 (User: {uid}, Path: {clean_rel_path})")
+            logger.info(
+                f"[{self.agent_id}] 🗄️ Database Report record registered via sqlite3 "
+                f"(User: {uid}, Path: {clean_rel_path})"
+            )
             return True
         except Exception as db_err:
             logger.error(f"[{self.agent_id}] SQLite record registration error: {db_err}")
             return False
 
     @staticmethod
-    def _get_allowed_roots() -> List[Path]:
+    def _get_allowed_roots() -> list[Path]:
         raw = os.getenv("ALLOWED_ROOTS", "output,temp,/app/output,/app/temp")
-        roots: List[Path] = []
+        roots: list[Path] = []
         for root_str in raw.split(","):
             cleaned = root_str.strip()
             if cleaned:
@@ -401,7 +421,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
         """Send error status to orchestrator."""
         await self._send_status_update(f"file_save_failed: {error_message}", 0.0, task_id)
 
-    def get_capabilities(self) -> Dict[str, Any]:
+    def get_capabilities(self) -> dict[str, Any]:
         """Return agent capabilities."""
         return {
             "agent_type": "file_save_agent",

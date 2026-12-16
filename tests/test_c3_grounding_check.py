@@ -180,7 +180,12 @@ async def test_orchestrator_runs_synthesis_before_grounding_check(fake_bus, temp
         payload=DataSubmitPayload(
             data_type="grounding_check_results",
             data={
-                "summary": {"overall_confidence": 0.9, "supported_claims": 1, "unsupported_claims": 0, "contradicted_claims": 0},
+                "summary": {
+                    "overall_confidence": 0.9,
+                    "supported_claims": 1,
+                    "unsupported_claims": 0,
+                    "contradicted_claims": 0,
+                },
                 "grounded_report": "# Report\n\n> [!NOTE]\n> Banner\n\nClaim [Paper](https://example.org/p).",
             },
             task_id="t_c3_order",
