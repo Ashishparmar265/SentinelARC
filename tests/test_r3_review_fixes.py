@@ -1,6 +1,7 @@
 """Third review (R3) regression tests for items A1–A8."""
 
 import importlib.util
+import stat
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -478,3 +479,55 @@ def test_a8_docs_and_scripts_match_code(monkeypatch):
     integ_src = (PROJECT_ROOT / "scripts" / "integration_test.py").read_text(encoding="utf-8")
     assert "RABBITMQ_MGMT_URL" in integ_src
     assert "SYNAPSE_API_URL" in integ_src
+
+
+# ---------------------------------------------------------------------------
+# Part B. Non-root Docker containers & 0640/0750 file permissions
+# ---------------------------------------------------------------------------
+
+
+def test_b_dockerfiles_run_as_non_root_uid_10001():
+    for rel in ("docker/agents.Dockerfile", "docker/streamlit.Dockerfile"):
+        text = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+        user_lines = [
+            line.strip().split(None, 1)[1].strip()
+            for line in text.splitlines()
+            if line.strip().upper().startswith("USER ")
+        ]
+        assert user_lines, f"{rel} has no USER instruction"
+        last_user = user_lines[-1]
+        assert last_user not in ("root", "0", "0:0"), f"{rel} ends with root USER {last_user!r}"
+        assert last_user == "10001:10001", f"{rel} expected USER 10001:10001, got {last_user!r}"
+        assert "10001" in text and "app" in text
+
+    prod_doc = (PROJECT_ROOT / "docs" / "PRODUCTION_DEPLOYMENT.md").read_text(encoding="utf-8")
+    assert "Before deploying this version" in prod_doc
+    assert "sudo chown -R 10001:10001 data output" in prod_doc
+
+
+async def test_b_file_save_sets_0640_file_and_0750_dir_permissions(fake_bus, tmp_path, monkeypatch):
+    from src.agents.async_file_save_agent import AsyncFileSaveAgent
+
+    root_dir = tmp_path / "out_root"
+    root_dir.mkdir(mode=0o750)
+    monkeypatch.setenv("ALLOWED_ROOTS", str(root_dir))
+
+    agent = AsyncFileSaveAgent("file_save_agent", fake_bus, {})
+    target = root_dir / "reports" / "42" / "report_0640.md"
+    await agent._save_file_securely(
+        {
+            "task_id": "t_b_perms",
+            "user_id": 42,
+            "query": "permissions test",
+            "content": "# Report\n\nContent.",
+            "file_path": str(target),
+            "sources": [],
+        }
+    )
+
+    assert target.exists()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert stat.S_IMODE(target.with_suffix(".meta.json").stat().st_mode) == 0o640
+    assert stat.S_IMODE(target.with_suffix(".html").stat().st_mode) == 0o640
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o750
+    assert stat.S_IMODE(target.parent.parent.stat().st_mode) == 0o750

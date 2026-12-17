@@ -35,6 +35,16 @@ Only `caddy` publishes host ports (`80`, `443`). All internal containers communi
 
 ---
 
+## Before deploying this version
+
+The agent, worker, and Streamlit containers (`docker/agents.Dockerfile` and `docker/streamlit.Dockerfile`) now run as unprivileged user `app` (`10001:10001`) instead of `root`, and report files/directories are created with mode `0640`/`0750`. Existing servers that previously ran as `root` have root-owned bind mounts; run this one-time ownership migration in the repository root on the host **before** pulling and recreating the non-root containers (plus `temp` / `logs` if present):
+
+```bash
+sudo chown -R 10001:10001 data output
+```
+
+---
+
 ## 3. Deploying with Docker Compose
 
 ### Step 1: Configure `.env`
