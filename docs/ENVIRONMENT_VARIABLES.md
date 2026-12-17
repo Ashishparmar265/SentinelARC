@@ -9,7 +9,7 @@ Copy [`.env.example`](../.env.example) to `.env` at the repository root and set 
 | Variable | Description | Default Value | Required |
 |---|---|---|---|
 | `INTERNAL_API_KEY` | Shared secret sent in `X-Internal-Key` header between Streamlit and FastAPI gateway. | *None* | **Yes** |
-| `ALLOWED_CHAT_MODELS` | Comma-separated Groq model IDs allowed by `POST /general_chat`. | `qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant` | No |
+| `ALLOWED_CHAT_MODELS` | Comma-separated Groq model IDs allowed by `POST /general_chat`. | `qwen/qwen3.8-27b,openai/gpt-oss-20b,openai/gpt-oss-120b` | No |
 | `RABBITMQ_DEFAULT_USER` | RabbitMQ username (used by Compose). | *None* | **Yes** (Compose) |
 | `RABBITMQ_DEFAULT_PASS` | RabbitMQ password (used by Compose). | *None* | **Yes** (Compose) |
 | `RABBITMQ_URL` | AMQP connection URL (`amqp://user:pass@host:5672/`). | *None* | **Yes** |

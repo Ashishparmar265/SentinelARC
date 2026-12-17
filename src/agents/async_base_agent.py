@@ -265,7 +265,8 @@ async def start_metrics_server(port: int = 9090):
         return {"status": "healthy", "service": "metrics-server"}
 
     import uvicorn
-    # Default 0.0.0.0 allows Prometheus to scrape across the internal compose network (port 9090 is not exposed).
+    # Defaults to loopback; compose sets METRICS_HOST=0.0.0.0 so Prometheus can scrape over the internal network
+    # (port 9090 is never published to the host).
     metrics_host = os.getenv("METRICS_HOST", "127.0.0.1")
     config = uvicorn.Config(app, host=metrics_host, port=port, log_level="info")
     server = uvicorn.Server(config)

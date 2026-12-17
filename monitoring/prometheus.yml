@@ -26,6 +26,20 @@ scrape_configs:
     metrics_path: /metrics
     scrape_interval: 15s
 
+  # Standalone agent workers (python -m src.worker); each serves /metrics on its own container's :9090
+  - job_name: 'sentinelarc-workers'
+    static_configs:
+      - targets:
+          - 'worker-orchestrator:9090'
+          - 'worker-search:9090'
+          - 'worker-extraction:9090'
+          - 'worker-grounding:9090'
+          - 'worker-synthesis:9090'
+          - 'worker-file-save:9090'
+          - 'worker-logger:9090'
+    metrics_path: /metrics
+    scrape_interval: 15s
+
   # Node Exporter (if available)
   - job_name: 'node-exporter'
     static_configs:

@@ -965,7 +965,7 @@ def main():
                 st.rerun()
 
             if st.session_state.get("mode") == "General AI":
-                default_models = "qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant"
+                default_models = "qwen/qwen3.8-27b,openai/gpt-oss-20b,openai/gpt-oss-120b"
                 allowed_models = [
                     m.strip()
                     for m in os.getenv("ALLOWED_CHAT_MODELS", default_models).split(",")

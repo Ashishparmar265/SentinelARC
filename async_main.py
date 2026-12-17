@@ -85,7 +85,7 @@ def validate_required_env() -> str:
 def get_allowed_chat_models() -> set[str]:
     raw = os.getenv(
         "ALLOWED_CHAT_MODELS",
-        "qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant",
+        "qwen/qwen3.8-27b,openai/gpt-oss-20b,openai/gpt-oss-120b",
     )
     return {m.strip() for m in raw.split(",") if m.strip()}
 

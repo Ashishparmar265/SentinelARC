@@ -31,7 +31,7 @@ services:
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
       - ALLOWED_ROOTS=/app/output,/app/temp
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
-      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant}
+      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-qwen/qwen3.8-27b,openai/gpt-oss-20b,openai/gpt-oss-120b}
       - PYTHONPATH=/app
       - LOG_LEVEL=INFO
     depends_on:
@@ -202,7 +202,7 @@ services:
       - SYNAPSE_API_URL=http://synapse-agents:8000
       - DATABASE_URL=sqlite:////app/data/sentinelarc.db
       - INTERNAL_API_KEY=${INTERNAL_API_KEY}
-      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-qwen/qwen3.8-27b,openai/gpt-oss-20b,llama-3.1-8b-instant}
+      - ALLOWED_CHAT_MODELS=${ALLOWED_CHAT_MODELS:-qwen/qwen3.8-27b,openai/gpt-oss-20b,openai/gpt-oss-120b}
     ports:
       - "8501:8501"
     volumes:
