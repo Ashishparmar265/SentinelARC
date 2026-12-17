@@ -71,7 +71,7 @@ jobs:
       env:
         RABBITMQ_URL: amqp://guest:guest@localhost:5672/
       run: |
-        pytest -q -m integration tests/integration/test_rabbitmq_bus_integration.py
+        pytest -q -m integration tests/integration
 
   deploy-to-oracle-cloud:
     name: Continuous Deployment to Oracle Cloud

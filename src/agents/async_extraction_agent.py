@@ -20,6 +20,7 @@ import re
 import sqlite3
 from contextlib import closing
 from typing import Any
+from urllib.parse import urljoin
 
 import requests
 
@@ -31,7 +32,7 @@ from ..protocols.acp_schema import (
     StatusUpdatePayload,
     TaskAssignPayload,
 )
-from ..web_fetch import fetch_readable_web_text
+from ..web_fetch import MAX_WEB_REDIRECTS, SSRFBlockedError, fetch_readable_web_text, validate_public_url
 from .async_base_agent import AsyncBaseAgent, get_contact_email, get_scholarly_user_agent
 
 logger = logging.getLogger(__name__)
@@ -497,10 +498,38 @@ class AsyncExtractionAgent(AsyncBaseAgent):
 
         return clean_text, sections, benchmarks
 
+    def _open_public_pdf_stream(self, pdf_url: str, headers: dict[str, str]) -> requests.Response | None:
+        """
+        Open a streamed GET for a PDF URL, applying the SSRF guard to the URL and every redirect hop.
+
+        PDF URLs come from third-party metadata (Semantic Scholar, Unpaywall, CORE), so they are untrusted.
+        Redirects are followed manually so each Location is re-validated before it is requested.
+        """
+        url = pdf_url
+        for hop in range(MAX_WEB_REDIRECTS + 1):
+            try:
+                validate_public_url(url)
+            except SSRFBlockedError as exc:
+                logger.warning(f"[{self.agent_id}] Blocked PDF URL ({exc}): {url}")
+                return None
+            resp = requests.get(url, headers=headers, timeout=12, stream=True, allow_redirects=False)
+            if resp.is_redirect or resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("Location")
+                resp.close()
+                if not location or hop >= MAX_WEB_REDIRECTS:
+                    return None
+                url = urljoin(url, location)
+                continue
+            return resp
+        return None
+
     def _download_pdf_bytes_sync(self, pdf_url: str, max_bytes: int) -> bytes | None:
         """Stream-download PDF bytes synchronously, aborting if size exceeds max_bytes."""
         headers = {"User-Agent": get_scholarly_user_agent()}
-        with requests.get(pdf_url, headers=headers, timeout=12, stream=True) as resp:
+        resp = self._open_public_pdf_stream(pdf_url, headers)
+        if resp is None:
+            return None
+        with resp:
             if resp.status_code != 200:
                 return None
 

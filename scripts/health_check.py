@@ -7,13 +7,10 @@ before executing end-to-end tests.
 """
 
 import asyncio
-import json
 import subprocess
 import sys
 import time
 from pathlib import Path
-
-import aiohttp
 
 
 class SystemHealthChecker:
@@ -28,21 +25,31 @@ class SystemHealthChecker:
     """
 
     def __init__(self):
+        self.worker_agents = [
+            "orchestrator",
+            "search_agent",
+            "extraction_agent",
+            "fact_checker_agent",
+            "synthesis_agent",
+            "file_save_agent",
+            "logger_agent",
+        ]
         self.docker_services = [
             "synapse-rabbitmq",
             "synapse-agents",
             "synapse-streamlit",
+            "sentinelarc-worker-orchestrator",
+            "sentinelarc-worker-search",
+            "sentinelarc-worker-extraction",
+            "sentinelarc-worker-grounding",
+            "sentinelarc-worker-synthesis",
+            "sentinelarc-worker-file-save",
+            "sentinelarc-worker-logger",
         ]
 
+        # Only Caddy publishes ports, so in-network endpoints are probed from inside the API container.
         self.http_endpoints = {
-            "RabbitMQ Management": "http://localhost:15672",
-            "Agents API": "http://localhost:8000/health",
-        }
-
-        self.rabbitmq_config = {
-            "host": "localhost",
-            "port": 5672,
-            "vhost": "/",
+            "Agents API": "http://127.0.0.1:8000/health",
         }
 
     def check_docker_containers(self) -> dict[str, bool]:
@@ -87,74 +94,92 @@ class SystemHealthChecker:
 
         endpoint_status = {}
 
-        async with aiohttp.ClientSession() as session:
-            for name, url in self.http_endpoints.items():
-                try:
-                    start_time = time.time()
-                    async with session.get(url, timeout=10) as response:
-                        response_time = time.time() - start_time
+        probe = (
+            "import sys,time,urllib.request,urllib.error\n"
+            "t=time.time()\n"
+            "try:\n"
+            "    code=urllib.request.urlopen(sys.argv[1], timeout=10).status\n"
+            "except urllib.error.HTTPError as e:\n"
+            "    code=e.code\n"
+            "print(code, round((time.time()-t)*1000,1))\n"
+        )
+        for name, url in self.http_endpoints.items():
+            try:
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    ["docker", "exec", "synapse-agents", "python", "-c", probe, url],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=True,
+                )
+                code_str, ms_str = result.stdout.split()
+                status = int(code_str)
+                endpoint_status[name] = {
+                    "healthy": status == 200,
+                    "status_code": status,
+                    "response_time_ms": float(ms_str),
+                }
+                status_icon = "✅" if status == 200 else "❌"
+                print(f"  {status_icon} {name}: {status} ({ms_str}ms)")
 
-                        endpoint_status[name] = {
-                            "healthy": response.status == 200,
-                            "status_code": response.status,
-                            "response_time_ms": round(response_time * 1000, 2)
-                        }
-
-                        status_icon = "✅" if response.status == 200 else "❌"
-                        print(f"  {status_icon} {name}: {response.status} ({response_time*1000:.1f}ms)")
-
-                except Exception as e:
-                    endpoint_status[name] = {
-                        "healthy": False,
-                        "status_code": None,
-                        "error": str(e)
-                    }
-
-                    print(f"  ❌ {name}: {e}")
+            except Exception as e:
+                endpoint_status[name] = {
+                    "healthy": False,
+                    "status_code": None,
+                    "error": str(e)
+                }
+                print(f"  ❌ {name}: {e}")
 
         return endpoint_status
 
     def check_rabbitmq_connection(self) -> dict[str, any]:
-        """Check RabbitMQ connection using management API."""
+        """Check the broker and per-agent queues with rabbitmqctl inside the container (no credentials needed)."""
         print("🐰 Checking RabbitMQ connection...")
 
         rabbitmq_status = {
             "accessible": False,
-            "vhost_accessible": False,
             "queues_exist": False,
+            "missing_queues": [],
             "error": None
         }
 
         try:
-            # Use curl to check RabbitMQ management API
-            management_url = "http://guest:guest@localhost:15672/api/overview"
+            subprocess.run(
+                ["docker", "exec", "synapse-rabbitmq", "rabbitmq-diagnostics", "-q", "ping"],
+                capture_output=True, text=True, timeout=15, check=True,
+            )
+            rabbitmq_status["accessible"] = True
+            print("  ✅ RabbitMQ broker responding")
 
             result = subprocess.run(
-                ["curl", "-s", "-u", "guest:guest", management_url],
-                capture_output=True,
-                text=True,
-                timeout=10
+                [
+                    "docker", "exec", "synapse-rabbitmq",
+                    "rabbitmqctl", "-q", "list_queues", "name", "messages", "consumers",
+                ],
+                capture_output=True, text=True, timeout=15, check=True,
             )
+            queues = {}
+            for line in result.stdout.strip().splitlines():
+                parts = line.split()
+                if len(parts) == 3 and parts[1].isdigit():
+                    queues[parts[0]] = {"messages": int(parts[1]), "consumers": int(parts[2])}
 
-            if result.returncode == 0:
-                rabbitmq_status["accessible"] = True
-                print("  ✅ RabbitMQ Management API accessible")
-
-                # Try to parse response to get more details
-                try:
-                    api_data = json.loads(result.stdout)
-                    rabbitmq_version = api_data.get("rabbitmq_version", "unknown")
-                    print(f"  📊 RabbitMQ version: {rabbitmq_version}")
-                except json.JSONDecodeError:
-                    pass
-
-            else:
-                rabbitmq_status["error"] = "Management API not accessible"
-                print("  ❌ RabbitMQ Management API not accessible")
+            missing = [a for a in self.worker_agents if queues.get(f"agent.{a}", {}).get("consumers", 0) < 1]
+            rabbitmq_status["missing_queues"] = missing
+            rabbitmq_status["queues_exist"] = not missing
+            for agent in self.worker_agents:
+                q = queues.get(f"agent.{agent}")
+                ok = bool(q and q["consumers"] >= 1)
+                detail = f"{q['consumers']} consumer(s), {q['messages']} queued" if q else "queue missing"
+                print(f"  {'✅' if ok else '❌'} agent.{agent}: {detail}")
 
         except subprocess.TimeoutExpired:
             rabbitmq_status["error"] = "Connection timeout"
-            print("  ❌ RabbitMQ connection timeout")
+            print("  ❌ RabbitMQ check timed out")
+        except subprocess.CalledProcessError as e:
+            rabbitmq_status["error"] = (e.stderr or str(e)).strip()
+            print(f"  ❌ RabbitMQ not reachable: {rabbitmq_status['error']}")
         except Exception as e:
             rabbitmq_status["error"] = str(e)
             print(f"  ❌ RabbitMQ check failed: {e}")

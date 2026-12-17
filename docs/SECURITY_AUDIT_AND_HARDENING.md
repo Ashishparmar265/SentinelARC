@@ -82,7 +82,7 @@ B2 and B3 were first shown by separate review tests that failed against the agen
 - `requirements-dev.txt` and `pytest.ini`. `tests/conftest.py` provides a temporary database for each test, a `FakeMessageBus` replacing the AMQP broker (`MockConnection` stub in the pre-cleanup codebase; real `aio-pika` RabbitMQ in A1), mocked Groq and HTTP calls, and a block on all outbound network access.
 - 117 initial hardening tests (expanded to 173+ offline unit tests + RabbitMQ integration tests after the credibility & hygiene cleanup), covering S, L, B, C, A, X, and P items plus orchestrator failure/timeout injection, multi-tenant isolation, path safety, and quality validation.
 - In CI, `lint-and-test` originally ran flake8 and pytest; updated in P3/A1 to run `ruff check .`, `bandit -r src -ll`, `pytest -q --cov=src --cov=async_main --cov-fail-under=75`, and a separate `integration-rabbitmq` job with a RabbitMQ service container.
-- The live-stack test (`tests/integration/test_e2e_workflow.py`) is marked `integration` and skipped by default.
+- Integration tests (`tests/integration/`) are marked `integration` and skipped by default; CI runs them against a RabbitMQ service container, including a full pipeline run across seven separately connected agents (`test_pipeline_over_rabbitmq.py`).
 
 ### New environment variables
 `INTERNAL_API_KEY` (required), `ALLOWED_CHAT_MODELS`, `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `RABBITMQ_URL`, `GF_SECURITY_ADMIN_USER`, `GF_SECURITY_ADMIN_PASSWORD`, `DATABASE_URL`, `STAGE_TIMEOUT_{SEARCH,EXTRACTION,FACT_CHECK,SYNTHESIS,SAVE}`, `MAX_USER_CONCURRENT_WORKFLOWS`, `MAX_USER_WORKFLOWS_PER_HOUR`, `MAX_CONCURRENT_WORKFLOWS`, `STALE_WORKFLOW_MINUTES`, `{SEARCH,DOC,FACT,SYNTHESIS}_CACHE_TTL_HOURS` and `MAX_PDF_BYTES`. See [`.env.example`](../.env.example) and [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md).
@@ -135,7 +135,7 @@ The order matters. Pushing to `main` deploys automatically, and the agents conta
 
 - **Production monitoring (Phase 3 of the plan):** Grafana alerts for stuck workflows, error rate, Groq failures and RabbitMQ queue depth. Use `src/quality.py` as a scheduled check on newly generated reports.
 - Move to `HttpOnly` cookies through a proxy-side auth layer.
-- Expand live end-to-end Docker stack test execution in CI (`tests/integration/test_e2e_workflow.py`).
+- Boot the full Docker Compose stack in CI and drive one research request through the real containers.
 
 ## 9. Lessons learned
 

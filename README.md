@@ -135,7 +135,9 @@ SentinelARC/
 * **Per-Username Login Lockout:** Failed login lockouts track usernames rather than client IP subsets cleanly across anonymous callers, enabling targeted lockout of a known username.
 * **Single-Node SQLite State:** Workflow checkpoints and TTL caches share a SQLite file (`WAL` mode), making single-VM multi-worker deployments simple but unsuitable for multi-host horizontal scaling without moving to Postgres/MySQL.
 * **API Key Dependencies:** General AI chat and LLM query expansion/filtering/synthesis/NLI require `GROQ_API_KEY`; Unpaywall OA discovery requires `CONTACT_EMAIL` to be configured (skipped cleanly if unset).
-* **Live Docker Stack Verification:** In environments without a running Docker daemon, container runtime startup and RabbitMQ integration containers cannot be executed locally and must be validated in CI or on the target host.
+* **Grounding Coverage:** The grounding check runs NLI on at most 12 cited sentences per report (the rest are reported as "cited but unchecked"), and sentences without an inline citation are reported as "uncited" rather than checked.
+* **Groq Free-Tier Limits:** On Groq's on-demand tier, `qwen/qwen3.8-27b` may reject long synthesis requests (output-tokens-per-minute cap); synthesis then falls back to `openai/gpt-oss-20b`.
+* **CI Coverage of the Full Stack:** CI runs the whole pipeline over a real RabbitMQ broker with Groq and the scholarly APIs mocked (`tests/integration/`); the multi-container Docker stack itself is exercised manually with `scripts/health_check.py`, not in CI.
 
 ## Documentation
 

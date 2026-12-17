@@ -93,17 +93,17 @@ class AsyncBaseAgent(ABC):
             self.running = True
 
             # Subscribe to direct messages
-            await self.message_bus.subscribe_agent(self.agent_id, self.handle_message)
+            await self.message_bus.subscribe_agent(self.agent_id, self._dispatch_message)
 
             # Subscribe to topics if agent supports it
             if hasattr(self, 'subscribed_topics'):
                 for topic in self.subscribed_topics:
                     try:
                         await self.message_bus.subscribe_topic(
-                            topic, self.handle_message, subscriber_id=self.agent_id
+                            topic, self._dispatch_message, subscriber_id=self.agent_id
                         )
                     except TypeError:
-                        await self.message_bus.subscribe_topic(topic, self.handle_message)
+                        await self.message_bus.subscribe_topic(topic, self._dispatch_message)
 
             # Start agent main loop
             loop_task = asyncio.create_task(self._agent_loop())
@@ -149,6 +149,16 @@ class AsyncBaseAgent(ABC):
                 logger.error(f"[{self.agent_id}] Error in agent loop: {e}")
                 await asyncio.sleep(5.0)  # Back off on error
 
+    async def _dispatch_message(self, message: ACPMessage):
+        """
+        Bus entry point: count the message for Prometheus, then hand it to the agent.
+
+        Counting here (not in handle_message) matters because every agent overrides handle_message.
+        """
+        task_type = message.msg_type.value if hasattr(message.msg_type, "value") else str(message.msg_type)
+        TASKS_PROCESSED.labels(agent_class=self.__class__.__name__, task_type=task_type).inc()
+        await self.handle_message(message)
+
     @abstractmethod
     async def handle_message(self, message: ACPMessage):
         """
@@ -157,13 +167,6 @@ class AsyncBaseAgent(ABC):
         Args:
             message: Incoming ACP message to process
         """
-        # Increment task counter for monitoring
-        task_type = message.msg_type.value if hasattr(message.msg_type, 'value') else str(message.msg_type)
-        TASKS_PROCESSED.labels(
-            agent_class=self.__class__.__name__,
-            task_type=task_type
-        ).inc()
-        pass
 
     async def periodic_task(self):  # noqa: B027 - optional periodic hook for subclasses
         """

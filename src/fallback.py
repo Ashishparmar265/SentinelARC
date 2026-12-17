@@ -23,7 +23,7 @@ def build_fallback_report(
         "> - **Grounding Status:** ⚪ **UNVERIFIED** — "
         "*Fallback report compiled without synthesis or grounding check.*\n",
         "> - **Grounding Confidence:** **Unverified**\n",
-        "> - **Claim Verdicts:** **0 supported** | **0 unsupported** | **0 contradicted**\n\n",
+        "> - **Claim Verdicts:** **0 supported** | **0 uncited** | **0 contradicted**\n\n",
         "## 1. 📌 Executive Summary & Key Takeaways\n",
         f"This fallback report compiles available evidence collected for **{query}** "
         "across indexed scholarly databases.\n\n",

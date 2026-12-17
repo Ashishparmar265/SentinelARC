@@ -40,8 +40,3 @@ scrape_configs:
     metrics_path: /metrics
     scrape_interval: 15s
 
-  # Node Exporter (if available)
-  - job_name: 'node-exporter'
-    static_configs:
-      - targets: ['node-exporter:9100']
-    scrape_interval: 30s

@@ -23,7 +23,14 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: synapse-agents
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
     env_file:
       - .env
     environment:
@@ -50,6 +57,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-orchestrator
     env_file:
       - .env
@@ -73,6 +81,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-search
     env_file:
       - .env
@@ -93,6 +102,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-extraction
     env_file:
       - .env
@@ -113,6 +123,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-grounding
     env_file:
       - .env
@@ -133,6 +144,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-synthesis
     env_file:
       - .env
@@ -153,6 +165,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-file-save
     env_file:
       - .env
@@ -176,6 +189,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-logger
     env_file:
       - .env
@@ -210,7 +224,8 @@ services:
       - ./output:/app/output
       - ./temp:/app/temp
     depends_on:
-      - synapse-agents
+      synapse-agents:
+        condition: service_healthy
 
 volumes:
   rabbitmq_data:

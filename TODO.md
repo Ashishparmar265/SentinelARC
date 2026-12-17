@@ -13,5 +13,6 @@
 ## General Backlog
 - [ ] **Production Monitoring & Alerting:** Configure Grafana alert rules for stuck workflows, Groq error rates, and RabbitMQ dead-letter queue depth; wire `src/quality.py` into scheduled report quality audits.
 - [ ] **Proxy-Side `HttpOnly` Auth Cookies:** Terminate session cookies at Caddy or an auth proxy rather than setting client-side cookies in Streamlit.
-- [ ] **Expanded Distributed Worker & Live E2E Tests:** Run `tests/integration/test_e2e_workflow.py` against a live multi-container RabbitMQ compose stack in CI.
+- [ ] **Container-Level E2E in CI:** Boot `docker-compose.optimized.yml` in CI and drive one research request through the real containers (the in-process pipeline already runs over a real broker in `tests/integration/test_pipeline_over_rabbitmq.py`).
+- [ ] **Grounding Confidence Metric:** Report the share of checked claims that are supported instead of the mean NLI confidence, which reads oddly when most verdicts are neutral.
 - [ ] **Experimental Prototype Work:** CRIU checkpoint/restore ideas live solely in [`phantom-supervisor/README.md`](phantom-supervisor/README.md) as unscheduled experimental future work.

@@ -11,6 +11,7 @@ Provides:
 
 import inspect
 import io
+import ipaddress
 import os
 import re
 import socket
@@ -24,7 +25,6 @@ from unittest.mock import MagicMock
 
 import pytest
 import responses
-from sqlalchemy import create_engine
 
 # Ensure project root is on sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -165,7 +165,7 @@ def temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     db_url = f"sqlite:///{db_path}"
     monkeypatch.setenv("DATABASE_URL", db_url)
 
-    new_engine = create_engine(db_url, connect_args={"check_same_thread": False})
+    new_engine = db_mod.build_engine(db_url)  # same WAL/busy_timeout setup as production
     orig_engine = db_mod.engine
 
     monkeypatch.setattr(db_mod, "DATABASE_URL", db_url)
@@ -195,6 +195,22 @@ def block_external_network(monkeypatch: pytest.MonkeyPatch):
         raise RuntimeError(f"Outbound network connection blocked in test: {address!r}")
 
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
+
+    # SSRF guards resolve hostnames before fetching. Resolve offline so tests never depend on real DNS:
+    # loopback names stay loopback, every other hostname maps to one fixed public address.
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _offline_getaddrinfo(host, port, *args, **kwargs):
+        if host in (None, "localhost", "127.0.0.1", "::1") or (isinstance(host, str) and host.endswith(".localhost")):
+            return orig_getaddrinfo(host, port, *args, **kwargs)
+        try:
+            ipaddress.ip_address(host)
+            return orig_getaddrinfo(host, port, *args, **kwargs)
+        except (TypeError, ValueError):
+            pass
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", port or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _offline_getaddrinfo)
 
 
 class MockGroqController:

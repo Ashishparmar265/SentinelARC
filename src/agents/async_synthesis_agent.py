@@ -19,6 +19,7 @@ Features:
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 from contextlib import closing
 from typing import Any
@@ -38,6 +39,46 @@ from ..protocols.acp_schema import (
 from .async_base_agent import AsyncBaseAgent
 
 logger = logging.getLogger(__name__)
+
+
+_SOURCE_REF_RE = re.compile(
+    r"(?<![Oo]pen )\(?\b[Ss]ources?\s*\[?#?(\d{1,2})\]?(?:\s*(?:,|and|&)\s*\[?#?(\d{1,2})\]?)*\)?"
+)
+_BRACKET_REF_RE = re.compile(r"\[(\d{1,2})\](?!\()")
+
+
+def _md_link(source: dict[str, Any]) -> str:
+    title = (source.get("title") or "Untitled source").replace("[", "(").replace("]", ")").strip()
+    url = (source.get("url") or "").strip()
+    return f"[{title}]({url})" if url.startswith(("http://", "https://")) else title
+
+
+def link_source_references(report: str, sources: list[dict[str, Any]]) -> str:
+    """
+    Replace "Source N", "Sources 1 and 3", "(Source 2)" and bare "[N]" references with [Title](URL) links.
+
+    The synthesis prompt numbers sources from 1, so N maps to sources[N-1]. Unknown numbers are left as is,
+    and existing markdown links are untouched (a bare [N] is only rewritten when not followed by "(").
+    """
+    if not report or not sources:
+        return report
+
+    def _lookup(num: str) -> str | None:
+        i = int(num) - 1
+        return _md_link(sources[i]) if 0 <= i < len(sources) else None
+
+    def _replace_source(match: re.Match) -> str:
+        nums = re.findall(r"\d{1,2}", match.group(0))
+        links = [_lookup(n) for n in nums]
+        if not links or any(link is None for link in links):
+            return match.group(0)
+        return "; ".join(links)
+
+    def _replace_bracket(match: re.Match) -> str:
+        return _lookup(match.group(1)) or match.group(0)
+
+    report = _SOURCE_REF_RE.sub(_replace_source, report)
+    return _BRACKET_REF_RE.sub(_replace_bracket, report)
 
 
 class AsyncSynthesisAgent(AsyncBaseAgent):
@@ -342,6 +383,10 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
                     )
                     llm_report = self._build_deterministic_report(query, successful)
                     used_fallback = True
+
+            # Models do not always follow the [Title](URL) citation rule (e.g. they write "Source 3").
+            # Rewrite those references into real links so every citation is clickable and checkable.
+            llm_report = link_source_references(llm_report, successful)
 
             # Combine Title + Comparative Matrix + Synthesized Review (Grounding Check banner runs next)
             full_report = self._assemble_final_document(

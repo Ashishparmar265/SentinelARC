@@ -73,8 +73,7 @@
                 "value": 80
               }
             ]
-          },
-          "unit": "s"
+          }
         },
         "overrides": []
       },
@@ -102,23 +101,13 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{job=~\"primary-tooling-server|filesystem-server\"}[5m]))",
+          "expr": "sum by (agent_class) (rate(synapse_agent_tasks_processed_total[5m])) * 60",
           "interval": "",
-          "legendFormat": "95th percentile - {{job}}",
+          "legendFormat": "{{agent_class}}",
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "histogram_quantile(0.50, rate(http_request_duration_seconds_bucket{job=~\"primary-tooling-server|filesystem-server\"}[5m]))",
-          "interval": "",
-          "legendFormat": "50th percentile - {{job}}",
-          "refId": "B"
         }
       ],
-      "title": "API Request Latency",
+      "title": "Agent Task Throughput (tasks/min)",
       "type": "timeseries"
     },
     {
@@ -263,13 +252,23 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rabbitmq_queue_messages",
+          "expr": "sum(rabbitmq_queue_messages_ready)",
           "interval": "",
-          "legendFormat": "Queue: {{queue}}",
+          "legendFormat": "ready",
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rabbitmq_queue_messages_unacked)",
+          "interval": "",
+          "legendFormat": "unacked",
+          "refId": "B"
         }
       ],
-      "title": "RabbitMQ Queue Depth",
+      "title": "RabbitMQ Messages Ready / Unacked",
       "type": "timeseries"
     },
     {
@@ -323,8 +322,7 @@
                 "value": 80
               }
             ]
-          },
-          "unit": "reqps"
+          }
         },
         "overrides": []
       },
@@ -352,102 +350,13 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(http_requests_total{job=~\"primary-tooling-server|filesystem-server\"}[5m])",
+          "expr": "up{job=~\"synapse-agents|sentinelarc-workers|rabbitmq\"}",
           "interval": "",
-          "legendFormat": "{{job}} - {{method}} {{status}}",
+          "legendFormat": "{{job}} {{instance}}",
           "refId": "A"
         }
       ],
-      "title": "HTTP Request Rate",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "vis": false
-            },
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "auto",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 80
-              }
-            ]
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 16
-      },
-      "id": 5,
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "single",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "(1 - rate(container_cpu_usage_seconds_total{name=~\"synapse-.*\"}[5m])) * 100",
-          "interval": "",
-          "legendFormat": "CPU Usage - {{name}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Container Resource Usage",
+      "title": "Scrape Targets Up (API, workers, RabbitMQ)",
       "type": "timeseries"
     }
   ],

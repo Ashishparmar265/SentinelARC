@@ -211,3 +211,25 @@ Branch: `cleanup/credibility-and-hygiene`
 - **D1–D2:** Rewrote `README.md` and synchronized all surviving `docs/` files, deleting `MCP_IN_DEPTH.md` and `line_by_line_explanation.md`.
 - **Files touched:** `src/agents/async_orchestrator.py`.
 - **Tests:** `tests/test_b3_late_results.py`.
+
+## Part 6 — Second Review and Live-Stack Verification (R1–R2)
+
+Verified by building `docker-compose.optimized.yml`, booting RabbitMQ, the API, Streamlit, Prometheus and all seven workers, and running real research queries (real Groq, real scholarly APIs).
+
+- **R1:** Replaced the retired Groq model `llama-3.1-8b-instant` in `ALLOWED_CHAT_MODELS` defaults with `openai/gpt-oss-120b`; workers now serve `/metrics` and Prometheus scrapes each one.
+- **R2 — found by review:**
+  - SQLite now really runs in WAL mode with a 10 s busy timeout (`build_engine()` / `configure_sqlite_connection()` in `src/database.py`); the docs claimed WAL before this.
+  - PDF downloads (`_open_public_pdf_stream`) apply the SSRF guard to the URL and every redirect hop.
+  - Cited sentences beyond the 12-check NLI budget, or whose source text is missing, are "unchecked" instead of "unsupported", and block a `GROUNDED` status.
+  - `POST /research` deletes the workflow row when the RabbitMQ publish fails and returns 503, so the user is not locked out for 15 minutes.
+  - The API retries initialization with backoff, `/health` returns 503 with `init_error` until ready, `synapse-agents` has a Docker healthcheck, and Streamlit waits for it.
+  - The Grafana dashboard queries only metrics that exist (agent task throughput, RabbitMQ ready/unacked, scrape targets up); the `node-exporter` scrape job was removed.
+  - `scripts/health_check.py` checks containers, `/health` and per-agent queue consumers via `docker exec` (no hard-coded `guest:guest`; ports are not published).
+  - Replaced the broken Docker-SDK e2e test with `tests/integration/test_pipeline_over_rabbitmq.py`; CI runs all of `tests/integration/`.
+  - Removed the unused `docker/optimized.Dockerfile`; the eight agent services share one `sentinelarc-agents:latest` image.
+- **R2 — found only by running the stack:**
+  - **Boot race:** nine processes ran `init_db()` at once and crashed with `table schema_migrations already exists` / `database is locked` (four workers restarted). `init_db()` now holds a cross-process `flock` beside the DB file (`tests/test_r2_review_fixes.py::test_concurrent_init_db_across_processes_does_not_race`).
+  - **Dead task counter:** `synapse_agent_tasks_processed_total` was incremented only in the abstract `handle_message`, which every agent overrides, so it never moved. It is now counted in the bus subscription wrapper.
+  - **Grounding saw a table of contents:** NLI received the first ~1,800 characters of each full-text PDF (title page and contents), so almost every verdict was neutral. It now gets the passages most relevant to each claim.
+  - **Uncheckable citations:** when synthesis falls back to `openai/gpt-oss-20b` it may write "Source 3" instead of `[Title](URL)`; `link_source_references()` rewrites those into links. Uncited sentences are labelled "uncited" in the banner.
+- **Tests:** `tests/test_r1_models_and_worker_metrics.py`, `tests/test_r2_review_fixes.py`, `tests/integration/test_pipeline_over_rabbitmq.py`.

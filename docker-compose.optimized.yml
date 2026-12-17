@@ -19,7 +19,14 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: synapse-agents
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
     restart: always
     environment:
       - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/
@@ -46,6 +53,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-orchestrator
     restart: always
     command: ["python", "-m", "src.worker", "--agent", "orchestrator"]
@@ -72,6 +80,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-search
     restart: always
     command: ["python", "-m", "src.worker", "--agent", "search_agent"]
@@ -95,6 +104,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-extraction
     restart: always
     command: ["python", "-m", "src.worker", "--agent", "extraction_agent"]
@@ -118,6 +128,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-grounding
     restart: always
     command: ["python", "-m", "src.worker", "--agent", "fact_checker_agent"]
@@ -141,6 +152,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-synthesis
     restart: always
     command: ["python", "-m", "src.worker", "--agent", "synthesis_agent"]
@@ -164,6 +176,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-file-save
     restart: always
     command: ["python", "-m", "src.worker", "--agent", "file_save_agent"]
@@ -190,6 +203,7 @@ services:
     build:
       context: .
       dockerfile: docker/agents.Dockerfile
+    image: sentinelarc-agents:latest
     container_name: sentinelarc-worker-logger
     restart: always
     command: ["python", "-m", "src.worker", "--agent", "logger_agent"]
@@ -225,7 +239,8 @@ services:
       - ./output:/app/output
       - ./temp:/app/temp
     depends_on:
-      - synapse-agents
+      synapse-agents:
+        condition: service_healthy
     networks:
       - synapse-network
 

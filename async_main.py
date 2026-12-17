@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
 
 # Add src to path for imports
@@ -36,7 +36,8 @@ state = {
     "message_bus": None,
     "agents": [],
     "orchestrator": None,
-    "initialized": False
+    "initialized": False,
+    "init_error": None,
 }
 
 class ResearchRequest(BaseModel):
@@ -114,6 +115,23 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+async def initialize_system_with_retry(max_delay: float = 60.0) -> None:
+    """
+    Keep trying to initialize until it succeeds.
+
+    A transient RabbitMQ outage at boot must not leave the API "initializing" forever: each failure is
+    logged, recorded in state["init_error"] (surfaced by /health) and retried with capped backoff.
+    """
+    delay = 2.0
+    while not state["initialized"]:
+        await initialize_system()
+        if state["initialized"]:
+            return
+        logger.warning(f"System initialization failed; retrying in {delay:.0f}s ({state.get('init_error')})")
+        await asyncio.sleep(delay)
+        delay = min(max_delay, delay * 2)
+
+
 async def initialize_system():
     """Connects to RabbitMQ via aio-pika and optionally starts in-process agents."""
     if state["initialized"]:
@@ -151,9 +169,18 @@ async def initialize_system():
             logger.info("🐇 API gateway connected to RabbitMQ; agent workers run in separate processes.")
 
         state["initialized"] = True
+        state["init_error"] = None
         logger.info("✅ System Ready and Listening on Port 8000")
     except Exception as e:
+        state["init_error"] = str(e) or e.__class__.__name__
         logger.error(f"Failed to initialize system: {e}")
+        bus = state.get("message_bus")
+        if bus is not None and callable(getattr(bus, "disconnect", None)):
+            try:
+                await bus.disconnect()
+            except Exception as bus_err:
+                logger.debug(f"Error disconnecting bus after failed init: {bus_err}")
+        state["message_bus"] = None
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -161,7 +188,7 @@ async def lifespan(_app: FastAPI):
     load_dotenv()
     validate_required_env()
 
-    init_task = asyncio.create_task(initialize_system())
+    init_task = asyncio.create_task(initialize_system_with_retry())
     metrics_task = None
 
     if os.getenv("METRICS_ENABLED", "false").lower() == "true":
@@ -194,13 +221,17 @@ app = FastAPI(title="SentinelARC API", lifespan=lifespan)
 
 
 @app.get("/health")
-async def health():
+async def health(response: Response):
     bus = state.get("message_bus")
     bus_ok = bool(bus and getattr(bus, "is_connected", False))
     orch = state.get("orchestrator")
     ready = bool(state["initialized"] and (orch is not None or bus_ok))
+    if not ready:
+        # 503 lets Docker healthchecks and load balancers see the API is not serving research yet.
+        response.status_code = 503
     return {
         "status": "healthy" if ready else "initializing",
+        "init_error": None if ready else state.get("init_error"),
         "mode": "in-process" if orch is not None else "distributed-workers",
         "bus_connected": bus_ok,
         "agents_active": len(state["agents"]),
@@ -282,6 +313,16 @@ def check_workflow_limits(
     return None
 
 
+def discard_undispatched_workflow(task_id: str) -> None:
+    """Delete a workflow row whose TASK_ASSIGN message never reached RabbitMQ."""
+    db = SessionLocal()
+    try:
+        db.query(Workflow).filter(Workflow.task_id == task_id, Workflow.status == "in_progress").delete()
+        db.commit()
+    finally:
+        db.close()
+
+
 def register_workflow_in_db(query: str, user_id: int, task_id: str | None = None) -> str:
     """Persist an initial in_progress workflow row in SQLite before dispatching to RabbitMQ."""
     if not task_id or task_id == "default_task":
@@ -357,7 +398,17 @@ async def start_research(
                 priority=1,
             ).model_dump(),
         )
-        await bus.publish_message(msg)
+        try:
+            await bus.publish_message(msg)
+        except Exception as publish_err:
+            # Nothing was dispatched: drop the row so the user is not locked out by the concurrency limit
+            # (and the failed attempt does not count toward the hourly limit).
+            discard_undispatched_workflow(task_id)
+            logger.error(f"Failed to dispatch research task {task_id} to RabbitMQ: {publish_err}")
+            raise HTTPException(
+                status_code=503,
+                detail="Research service is temporarily unavailable. Please try again shortly.",
+            ) from publish_err
         logger.info(
             f"📥 Dispatched Research Request via RabbitMQ: {request.query} "
             f"from User {request.user_id} (task_id: {task_id})"

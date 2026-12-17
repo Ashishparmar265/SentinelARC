@@ -1,7 +1,12 @@
 import logging
 import os
 import sqlite3
-from contextlib import closing
+
+try:  # POSIX only; the containers are Linux
+    import fcntl
+except ImportError:  # pragma: no cover - Windows dev machines
+    fcntl = None
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -10,7 +15,7 @@ try:
     HAS_PASSLIB = True
 except ImportError:
     HAS_PASSLIB = False
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from sqlalchemy.sql import func
@@ -107,7 +112,48 @@ def migrate_legacy_db_if_needed(
 DATABASE_URL = get_database_url()
 get_sqlite_path()
 
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+SQLITE_BUSY_TIMEOUT_MS = 10_000
+
+
+def _is_sqlite_url(url: str) -> bool:
+    return make_url(url).get_backend_name() == "sqlite"
+
+
+def configure_sqlite_connection(dbapi_conn, busy_timeout_ms: int = SQLITE_BUSY_TIMEOUT_MS) -> None:
+    """
+    Put a SQLite connection into WAL mode with a busy timeout.
+
+    The API, the Streamlit UI and the seven worker processes share one SQLite file. WAL lets readers
+    proceed while one writer commits, and busy_timeout makes writers wait instead of failing with
+    "database is locked". journal_mode=WAL is persistent in the file; busy_timeout is per connection.
+    """
+    cursor = dbapi_conn.cursor()
+    try:
+        cursor.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+    finally:
+        cursor.close()
+
+
+def build_engine(url: str):
+    """Create the SQLAlchemy engine; file-backed SQLite connections get WAL + busy_timeout."""
+    if not _is_sqlite_url(url):
+        return create_engine(url)
+    new_engine = create_engine(
+        url,
+        connect_args={"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_MS / 1000},
+    )
+    if make_url(url).database not in (None, "", ":memory:"):
+
+        @event.listens_for(new_engine, "connect")
+        def _sqlite_on_connect(dbapi_conn, _record):
+            configure_sqlite_connection(dbapi_conn)
+
+    return new_engine
+
+
+engine = build_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -211,7 +257,34 @@ class Report(Base):
 
     owner = relationship("User", back_populates="reports")
 
+@contextmanager
+def _init_lock(db_path: str):
+    """
+    Exclusive cross-process lock held while creating/migrating the schema.
+
+    The API, Streamlit and the seven workers all call init_db() at boot against the same bind-mounted
+    file; without this they race on CREATE TABLE ("table ... already exists") and on the WAL switch
+    ("database is locked"). flock works across containers sharing one host directory.
+    """
+    if db_path == ":memory:" or fcntl is None:
+        yield
+        return
+    lock_path = f"{db_path}.init.lock"
+    with open(lock_path, "a+") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def init_db():
+    db_path = get_sqlite_path() if _is_sqlite_url(get_database_url()) else ":memory:"
+    with _init_lock(db_path):
+        _init_db_locked()
+
+
+def _init_db_locked():
     migrate_legacy_db_if_needed()
     Base.metadata.create_all(bind=engine)
     # Automatic migration: ensure newly added columns exist in older SQLite DB files

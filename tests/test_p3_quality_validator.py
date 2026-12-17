@@ -27,7 +27,7 @@ GOOD_REPORT = """# Research Synthesis: Transformers
 > ### 🛡️ Report Grounding Check
 > - **Grounding Status:** 🟢 **GROUNDED** — *Each cited sentence checked via NLI against its cited source text.*
 > - **Grounding Confidence:** **87%** (2 cited claim(s) evaluated via NLI)
-> - **Claim Verdicts:** **2 supported** | **0 unsupported** | **0 contradicted** (0 neutral; 2/2 claims checked)
+> - **Claim Verdicts:** **2 supported** | **0 uncited** | **0 contradicted** (0 neutral; 2/2 claims checked)
 
 ## 1. 📌 Executive Summary & Key Takeaways
 Summary citing [Attention Is All You Need](https://arxiv.org/abs/1706.03762) (DOI: 10.5555/3295222.3295349).

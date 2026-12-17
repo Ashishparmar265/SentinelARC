@@ -3,7 +3,10 @@ Async Grounding Check Agent (formerly Fact Checker Agent)
 
 Performs a post-synthesis Report Grounding Check:
 1. Splits the synthesized report into individual claim sentences.
-2. Identifies inline markdown citations [Title](URL) vs uncited claims ("unsupported").
+2. Identifies inline markdown citations [Title](URL) vs uncited claims (status "unsupported", shown as
+   "uncited" in the banner: no evidence was linked, so nothing could be checked). Cited claims that
+   could not be checked (source text unavailable, or beyond the per-report NLI budget) are "unchecked",
+   never "unsupported", so the banner does not penalise a citation nobody looked at.
 3. Checks each cited claim via Natural Language Inference (ENTAILMENT / NEUTRAL / CONTRADICTION)
    against ONLY the text of the source it cites, plus quantitative number anchoring.
 4. Produces per-claim verdicts, an honest summary (supported / unsupported / contradicted counts,
@@ -38,6 +41,19 @@ logger = logging.getLogger(__name__)
 
 INLINE_CITATION_RE = re.compile(r"(?<!!)\[([^\]]+)\]\((https?://[^)\s]+)\)")
 MAX_NLI_CHECKS_PER_REPORT = 12
+PREMISE_MAX_CHARS = 1500  # matches the CITED SOURCE TEXT budget in the NLI prompt
+PREMISE_WINDOW_CHARS = 600
+PREMISE_TOP_WINDOWS = 3
+_STOPWORDS = frozenset(
+    "a an and are as at be been by can for from has have in into is it its of on or that the their this "
+    "to was were which with while these those than such also more most other over under between both".split()
+)
+
+
+def _content_tokens(text: str) -> set[str]:
+    """Lower-cased content words (len >= 3, no stopwords) and numbers, for passage relevance scoring."""
+    tokens = re.findall(r"[a-z][a-z0-9\-]{2,}|\d+(?:\.\d+)?", (text or "").lower())
+    return {t for t in tokens if t not in _STOPWORDS}
 
 
 def _normalize_url(url: Any) -> str:
@@ -141,7 +157,7 @@ def build_grounding_banner(grounding_results: dict[str, Any] | None) -> str:
             "> ### 🛡️ Report Grounding Check\n"
             "> - **Grounding Status:** ⚪ **UNVERIFIED** — *No cited claims were verified against source text.*\n"
             "> - **Grounding Confidence:** **Unverified** (No checkable citations evaluated)\n"
-            "> - **Claim Verdicts:** **0 supported** | **0 unsupported** | **0 contradicted**\n\n"
+            "> - **Claim Verdicts:** **0 supported** | **0 uncited** | **0 contradicted**\n\n"
         )
 
     summary = grounding_results.get("summary", {})
@@ -152,8 +168,9 @@ def build_grounding_banner(grounding_results: dict[str, Any] | None) -> str:
     unsupported = summary.get("unsupported_claims", 0)
     contradicted = summary.get("contradicted_claims", 0)
     neutral = summary.get("neutral_claims", 0)
+    unchecked = summary.get("unchecked_claims", 0)
     checked = summary.get("checked_claims", supported + contradicted + neutral)
-    total = summary.get("total_claims", checked + unsupported)
+    total = summary.get("total_claims", checked + unsupported + unchecked)
     status = str(summary.get("grounding_status") or "UNVERIFIED").upper()
 
     if conf is None or checked == 0:
@@ -164,8 +181,8 @@ def build_grounding_banner(grounding_results: dict[str, Any] | None) -> str:
             "*No cited claims could be checked against retrieved source text.*\n"
             "> - **Grounding Confidence:** **Unverified** (0 cited claims verified)\n"
             f"> - **Claim Verdicts:** **{supported} supported** | "
-            f"**{unsupported} unsupported** | **{contradicted} contradicted** "
-            f"({neutral} neutral; {checked}/{total} claims checked)\n\n"
+            f"**{unsupported} uncited** | **{contradicted} contradicted** "
+            f"({neutral} neutral; {unchecked} cited but unchecked; {checked}/{total} claims checked)\n\n"
         )
 
     conf_pct = int(round(conf * 100)) if conf <= 1.0 else int(round(conf))
@@ -183,8 +200,8 @@ def build_grounding_banner(grounding_results: dict[str, Any] | None) -> str:
         "*Each cited sentence checked via NLI against its cited source text.*",
         f"> - **Grounding Confidence:** **{conf_pct}%** ({checked} cited claim(s) evaluated via NLI)",
         f"> - **Claim Verdicts:** **{supported} supported** | "
-        f"**{unsupported} unsupported** | **{contradicted} contradicted** "
-        f"({neutral} neutral; {checked}/{total} claims checked)",
+        f"**{unsupported} uncited** | **{contradicted} contradicted** "
+        f"({neutral} neutral; {unchecked} cited but unchecked; {checked}/{total} claims checked)",
     ]
 
     contradicted_items = [c for c in claims if c.get("status") == "contradicted"]
@@ -408,20 +425,51 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         return by_url, by_title
 
     @staticmethod
-    def _get_source_premise_text(source: dict[str, Any]) -> str:
-        """Select the most informative source text available for grounding NLI."""
-        sections = source.get("sections") or {}
-        parts: list[str] = []
-        if sections.get("results"):
-            parts.append(sections["results"][:1000])
-        if sections.get("abstract"):
-            parts.append(sections["abstract"][:800])
-        if not parts:
-            text = source.get("content") or source.get("abstract") or ""
-            if text:
-                parts.append(text[:1800])
-        combined = "\n".join(parts).strip()
-        return combined[:1800]
+    def _get_source_premise_text(source: dict[str, Any], claim: str = "", max_chars: int = PREMISE_MAX_CHARS) -> str:
+        """
+        Select the source passages most relevant to `claim` for grounding NLI.
+
+        Full-text sources are 30-60k characters; the first ~2k are usually a title page or table of contents,
+        so taking a prefix leaves the NLI model with nothing to judge. Instead the full text is split into
+        overlapping windows, each scored by overlap with the claim's content words (numbers weigh more), and
+        the best windows are returned in document order. Falls back to the abstract when nothing matches.
+        """
+        text = (source.get("content") or "").strip()
+        abstract = (source.get("abstract") or (source.get("sections") or {}).get("abstract") or "").strip()
+        if not text:
+            text = abstract
+        if not text:
+            return ""
+        if len(text) <= max_chars:
+            return text
+
+        claim_tokens = _content_tokens(claim)
+        if not claim_tokens:
+            return (abstract or text)[:max_chars]
+
+        window, step = PREMISE_WINDOW_CHARS, PREMISE_WINDOW_CHARS // 2
+        scored: list[tuple[float, int]] = []
+        for start in range(0, max(1, len(text) - window // 2), step):
+            chunk_tokens = _content_tokens(text[start:start + window])
+            overlap = claim_tokens & chunk_tokens
+            if not overlap:
+                continue
+            score = sum(2.0 if t.replace(".", "").isdigit() else 1.0 for t in overlap)
+            scored.append((score, start))
+
+        if not scored:
+            return (abstract or text)[:max_chars]
+
+        per_window = max_chars // PREMISE_TOP_WINDOWS
+        best = sorted(sorted(scored, reverse=True)[:PREMISE_TOP_WINDOWS], key=lambda x: x[1])
+        passages: list[str] = []
+        last_end = -1
+        for _, start in best:
+            if start < last_end:  # overlapping windows: continue from where the previous passage ended
+                start = last_end
+            passages.append(text[start:start + per_window].strip())
+            last_end = start + per_window
+        return "\n...\n".join(p for p in passages if p)[:max_chars]
 
     async def _perform_grounding_check(self, task_data: dict[str, Any]):
         """
@@ -479,17 +527,17 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
                     matched_title, matched_url = c_title, c_url
                     break
 
-            premise_text = self._get_source_premise_text(matched_src) if matched_src else ""
+            premise_text = self._get_source_premise_text(matched_src, claim_text) if matched_src else ""
             if not matched_src or len(premise_text.strip()) < 20:
                 claim_verdicts[idx] = {
                     "claim_index": idx + 1,
                     "claim": claim_text,
                     "cited_title": matched_title,
                     "cited_url": matched_url,
-                    "verdict": "UNSUPPORTED",
-                    "status": "unsupported",
+                    "verdict": "UNCHECKED",
+                    "status": "unchecked",
                     "nli_confidence": None,
-                    "numerical_match": True,
+                    "numerical_match": None,
                     "grounding_quote": "",
                     "reasoning": "Cited source text was unavailable for grounding check.",
                 }
@@ -502,10 +550,10 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
                     "claim": claim_text,
                     "cited_title": matched_title,
                     "cited_url": matched_url,
-                    "verdict": "UNSUPPORTED",
-                    "status": "unsupported",
+                    "verdict": "UNCHECKED",
+                    "status": "unchecked",
                     "nli_confidence": None,
-                    "numerical_match": True,
+                    "numerical_match": None,
                     "grounding_quote": "",
                     "reasoning": "Skipped due to per-report NLI check limit.",
                 }
@@ -566,6 +614,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         unsupported_count = sum(1 for v in final_verdicts if v["status"] == "unsupported")
         contradicted_count = sum(1 for v in final_verdicts if v["status"] == "contradicted")
         neutral_count = sum(1 for v in final_verdicts if v["status"] == "neutral")
+        unchecked_count = sum(1 for v in final_verdicts if v["status"] == "unchecked")
         checked_items = [v for v in final_verdicts if v["status"] in ("supported", "contradicted", "neutral")]
         checked_count = len(checked_items)
         numerical_verified_count = sum(1 for v in checked_items if v.get("numerical_match"))
@@ -580,7 +629,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
             overall_confidence = round(avg_score, 2)
             if contradicted_count > 0:
                 grounding_status = "CONTRADICTIONS DETECTED"
-            elif supported_count > 0 and unsupported_count == 0 and neutral_count == 0:
+            elif supported_count > 0 and unsupported_count == 0 and neutral_count == 0 and unchecked_count == 0:
                 grounding_status = "GROUNDED"
             else:
                 grounding_status = "PARTIALLY GROUNDED"
@@ -592,6 +641,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
             "unsupported_claims": unsupported_count,
             "contradicted_claims": contradicted_count,
             "neutral_claims": neutral_count,
+            "unchecked_claims": unchecked_count,
             "numerical_verified": numerical_verified_count,
             "overall_confidence": overall_confidence,
             "verification_status": "unverified" if overall_confidence is None else "checked",

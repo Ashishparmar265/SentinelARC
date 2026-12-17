@@ -93,7 +93,7 @@ async def test_grounding_check_verifies_each_claim_against_its_own_cited_source(
     banner = data["grounded_report"]
     assert "Report Grounding Check" in banner
     assert "1 supported" in banner
-    assert "1 unsupported" in banner
+    assert "1 uncited" in banner
     assert "1 contradicted" in banner
     assert "cross-document consensus" not in banner.lower()
 
@@ -211,6 +211,6 @@ def test_build_grounding_banner_has_no_consensus_claim():
     })
     assert "Report Grounding Check" in b
     assert "3 supported" in b
-    assert "1 unsupported" in b
+    assert "1 uncited" in b
     assert "0 contradicted" in b
     assert "cross-document consensus" not in b.lower()
