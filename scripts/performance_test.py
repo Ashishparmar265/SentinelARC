@@ -4,9 +4,11 @@ Performance Testing & Optimization Suite
 
 Establishes performance baselines and identifies optimization opportunities
 for SentinelARC production deployment.
+Targets the `docker-compose.yml` stack (where ports 8000 and 15672 are published on localhost).
 """
 
 import asyncio
+import os
 import statistics
 import subprocess
 import time
@@ -46,9 +48,11 @@ class PerformanceTester:
     """
 
     def __init__(self):
+        api_url = os.getenv("SYNAPSE_API_URL", "http://localhost:8000").rstrip("/")
+        rmq_mgmt_url = os.getenv("RABBITMQ_MGMT_URL", "http://localhost:15672").rstrip("/")
         self.endpoints = {
-            "agents_health": "http://localhost:8000/health",
-            "rabbitmq_overview": "http://localhost:15672/api/overview"
+            "agents_health": f"{api_url}/health",
+            "rabbitmq_overview": f"{rmq_mgmt_url}/api/overview",
         }
 
     async def measure_response_time(self, session: aiohttp.ClientSession,
@@ -180,7 +184,6 @@ class PerformanceTester:
         """Test performance of all key endpoints."""
         print("🎯 Testing Endpoint Performance...")
 
-        import os
         rmq_user = os.getenv("RABBITMQ_DEFAULT_USER", "guest")
         rmq_pass = os.getenv("RABBITMQ_DEFAULT_PASS", "guest")
         test_configs = [

@@ -258,6 +258,7 @@ def show_login_page():
                             st.session_state["_authenticated_user_id"] = user_info["id"]
                             st.session_state["chat_history"] = []
                             st.session_state["shown_reports"] = set()
+                            st.session_state["history_initialized"] = False
 
                             token = create_session(user_info["id"], remember_me=remember_me)
                             max_age = REMEMBER_ME_TTL_SECONDS if remember_me else DEFAULT_SESSION_TTL_SECONDS
@@ -536,6 +537,75 @@ def build_summary_pdf_bytes(markdown_content: str, report_title: str) -> bytes:
     return buffer.getvalue()
 
 
+def _all_report_paths(all_reports: list[tuple[Any, str, str, Any]]) -> set[str]:
+    return {fpath for _rep_id, _query, fpath, _created_at in all_reports if fpath}
+
+
+def start_new_chat(state: Any, all_reports: list[tuple[Any, str, str, Any]]) -> None:
+    """Reset the active chat while marking existing reports as seen so reruns stay empty."""
+    state["active_report_id"] = None
+    state["chat_history"] = []
+    state["shown_reports"] = _all_report_paths(all_reports)
+    state["history_initialized"] = True
+
+
+def select_report_in_chat(
+    state: Any,
+    rep_id: Any,
+    query: str,
+    fpath: str,
+    all_reports: list[tuple[Any, str, str, Any]],
+) -> None:
+    """Focus chat on one historical report while marking all existing reports as seen."""
+    state["active_report_id"] = rep_id
+    state["chat_history"] = [
+        {"type": "user", "content": f"Research: {query}"},
+        {"type": "report", "path": fpath},
+    ]
+    state["shown_reports"] = _all_report_paths(all_reports)
+    state["history_initialized"] = True
+
+
+def sync_chat_history(state: Any, all_reports: list[tuple[Any, str, str, Any]]) -> bool:
+    """
+    Populate initial chat history once, then append only newly saved unseen reports.
+    Returns True if new reports were appended on this cycle.
+    """
+    if "chat_history" not in state:
+        state["chat_history"] = []
+
+    if not state.get("history_initialized"):
+        history: list[dict[str, Any]] = []
+        shown: set[str] = set()
+        for _rep_id, query, fpath, _created_at in all_reports:
+            if fpath and fpath in shown:
+                continue
+            history.append({"type": "user", "content": f"Research: {query}"})
+            history.append({"type": "report", "path": fpath})
+            if fpath:
+                shown.add(fpath)
+        state["chat_history"] = history
+        state["shown_reports"] = shown
+        state["history_initialized"] = True
+        return False
+
+    if "shown_reports" not in state:
+        state["shown_reports"] = {
+            item.get("path") for item in state["chat_history"] if item.get("path")
+        }
+
+    new_report_found = False
+    for _rep_id, query, fpath, _created_at in all_reports:
+        if fpath not in state["shown_reports"]:
+            state["chat_history"].append({"type": "user", "content": f"Research: {query}"})
+            state["chat_history"].append({"type": "report", "path": fpath})
+            if fpath:
+                state["shown_reports"].add(fpath)
+            new_report_found = True
+
+    return new_report_found
+
+
 def extract_summary_from_report(markdown_content: str) -> str:
     """Return markdown report content stripped of trailing white spaces."""
     if not markdown_content:
@@ -642,6 +712,7 @@ def main():
                 st.session_state["session_token"] = session_token
                 st.session_state["chat_history"] = []
                 st.session_state["shown_reports"] = set()
+                st.session_state["history_initialized"] = False
             else:
                 st.session_state["_pending_cookie_html"] = build_clear_session_cookie_html()
 
@@ -833,6 +904,7 @@ def main():
         st.session_state["_authenticated_user_id"] = user_id
         st.session_state["chat_history"] = []
         st.session_state["shown_reports"] = set()
+        st.session_state["history_initialized"] = False
         st.session_state["active_report_id"] = None
         st.session_state["last_query"] = None
         st.session_state["_backfilled"] = False
@@ -899,9 +971,7 @@ def main():
         )
 
         if st.button("＋ New Research Query", use_container_width=True, key="btn_new_chat", type="primary"):
-            st.session_state["active_report_id"] = None
-            st.session_state["chat_history"] = []
-            st.session_state["shown_reports"] = set()
+            start_new_chat(st.session_state, all_reports)
             st.rerun()
 
         st.markdown("#### 🗂 Research History")
@@ -931,12 +1001,7 @@ def main():
                         use_container_width=True,
                         type=btn_style,
                     ):
-                        st.session_state["active_report_id"] = rep_id
-                        st.session_state["chat_history"] = [
-                            {"type": "user", "content": f"Research: {query}"},
-                            {"type": "report", "path": fpath}
-                        ]
-                        st.session_state["shown_reports"] = {fpath}
+                        select_report_in_chat(st.session_state, rep_id, query, fpath, all_reports)
                         st.rerun()
                 with col_del:
                     if st.button("🗑️", key=f"del_{rep_id}", help="Delete report", use_container_width=True):
@@ -978,21 +1043,7 @@ def main():
             else:
                 st.caption("⚡ Swarm Pipeline: Search ➔ Extraction ➔ Synthesis ➔ Grounding Check ➔ Save")
 
-    # ── Chat & Report History Initialization ───────────────────────────
-    if not st.session_state.get("chat_history") and all_reports:
-        st.session_state["chat_history"] = []
-        for _rep_id, query, fpath, _ in all_reports:
-            st.session_state["chat_history"].append({"type": "user", "content": f"Research: {query}"})
-            st.session_state["chat_history"].append({"type": "report", "path": fpath})
-
-    if "chat_history" not in st.session_state:
-        st.session_state["chat_history"] = []
-
-    if "shown_reports" not in st.session_state:
-        st.session_state["shown_reports"] = {
-            item.get("path") for item in st.session_state["chat_history"] if item.get("path")
-        }
-
+    # ── Chat & Report History Initialization & Live Report Sync ──────────
     # Check for active in_progress workflow in DB
     if not st.session_state.get("is_researching"):
         active_wf = get_active_in_progress_workflow(user_id)
@@ -1001,27 +1052,19 @@ def main():
             st.session_state["active_task_id"] = active_wf["task_id"]
             st.session_state["poll_count"] = 0
 
-    # Detect newly saved reports
-    new_report_found = False
-    for _rep_id, query, fpath, _ in all_reports:
-        if fpath not in st.session_state["shown_reports"]:
-            st.session_state["chat_history"].append({"type": "user", "content": f"Research: {query}"})
-            st.session_state["chat_history"].append({"type": "report", "path": fpath})
-            st.session_state["shown_reports"].add(fpath)
-            new_report_found = True
-            if st.session_state.get("is_researching"):
-                wf = get_workflow_progress(user_id, st.session_state.get("active_task_id"))
-                if not wf or wf["status"] in TERMINAL_STATUSES:
-                    st.session_state["is_researching"] = False
-                    st.session_state["active_task_id"] = None
-                    if wf and wf["status"] in ("failed", "timed_out"):
-                        st.session_state["last_workflow_error"] = (
-                            f"Research {wf['status'].replace('_', ' ')}: {wf.get('error') or 'Unknown error'}"
-                        )
-                    else:
-                        st.toast("🎉 Research complete! Synthesized report loaded below.")
-
+    new_report_found = sync_chat_history(st.session_state, all_reports)
     if new_report_found:
+        if st.session_state.get("is_researching"):
+            wf = get_workflow_progress(user_id, st.session_state.get("active_task_id"))
+            if not wf or wf["status"] in TERMINAL_STATUSES:
+                st.session_state["is_researching"] = False
+                st.session_state["active_task_id"] = None
+                if wf and wf["status"] in ("failed", "timed_out"):
+                    st.session_state["last_workflow_error"] = (
+                        f"Research {wf['status'].replace('_', ' ')}: {wf.get('error') or 'Unknown error'}"
+                    )
+                else:
+                    st.toast("🎉 Research complete! Synthesized report loaded below.")
         st.rerun()
 
     if st.session_state.get("last_workflow_error"):

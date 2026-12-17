@@ -4,10 +4,12 @@ Real-time System Monitoring
 
 Continuously monitors SentinelARC system resources and performance
 to identify patterns and optimization opportunities.
+Targets the `docker-compose.yml` stack (where ports 8000 and 15672 are published on localhost).
 """
 
 import asyncio
 import json
+import os
 import subprocess
 import time
 from datetime import datetime
@@ -30,8 +32,10 @@ class SystemMonitor:
     def __init__(self, monitoring_duration: int = 300):  # 5 minutes default
         self.monitoring_duration = monitoring_duration
         self.data_points = []
+        api_url = os.getenv("SYNAPSE_API_URL", "http://localhost:8000").rstrip("/")
+        self.rabbitmq_mgmt_url = os.getenv("RABBITMQ_MGMT_URL", "http://localhost:15672").rstrip("/")
         self.endpoints = {
-            "agents_health": "http://localhost:8000/health",
+            "agents_health": f"{api_url}/health",
         }
 
     async def get_endpoint_health(self) -> dict[str, float]:

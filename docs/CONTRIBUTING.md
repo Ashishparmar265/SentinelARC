@@ -68,7 +68,7 @@ docker compose -f docker-compose.optimized.yml up -d --build
    ```bash
    python async_main.py
    ```
-3. **Start the standalone agent workers** (or set `ENABLE_IN_PROCESS_AGENTS=true` for single-process local runs):
+3. **Start the standalone agent workers** (or set `RUN_IN_PROCESS_AGENTS=true` for single-process local runs):
    ```bash
    for agent in orchestrator search_agent extraction_agent fact_checker_agent synthesis_agent file_save_agent logger_agent; do
      python -m src.worker --agent "$agent" &

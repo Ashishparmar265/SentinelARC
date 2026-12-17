@@ -62,11 +62,58 @@ class AsyncSearchAgent(AsyncBaseAgent):
     def __init__(self, agent_id: str, message_bus, mcp_servers: dict[str, str] | None = None):
         super().__init__(agent_id, message_bus, mcp_servers or {})
         self.orchestrator_id = "orchestrator"
+        self.groq_client: Any = None
         self._init_search_cache()
         logger.info(
             f"[{self.agent_id}] 🚀 Multi-Source Academic Search Agent Initialized "
             "(LLM Query Expansion + Cache + Citation Tree)"
         )
+
+    def _get_groq_client(self):
+        """Lazily create and reuse a single AsyncGroq client per agent instance."""
+        if self.groq_client is None:
+            api_key = os.getenv("GROQ_API_KEY")
+            if not api_key:
+                return None
+            from groq import AsyncGroq
+            self.groq_client = AsyncGroq(api_key=api_key)
+        return self.groq_client
+
+    async def _chat_with_groq_fallback(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float,
+        max_tokens: int,
+    ) -> str | None:
+        """Call Groq chat completions with primary GROQ_MODEL and secondary gpt-oss-20b fallback."""
+        client = self._get_groq_client()
+        if client is None:
+            raise RuntimeError("GROQ_API_KEY not configured")
+
+        primary_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
+        models_to_try = list(dict.fromkeys([primary_model, "openai/gpt-oss-20b"]))
+        last_error: Exception | None = None
+
+        for idx, model_name in enumerate(models_to_try):
+            try:
+                response = await client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+                return response.choices[0].message.content
+            except Exception as err:
+                last_error = err
+                if idx + 1 < len(models_to_try):
+                    logger.warning(
+                        f"[{self.agent_id}] Model '{model_name}' failed: {err}. "
+                        f"Trying secondary model '{models_to_try[idx + 1]}'..."
+                    )
+        if last_error is not None:
+            raise last_error
+        return None
 
     def _init_search_cache(self):
         """Initialize SQLite search cache table."""
@@ -341,44 +388,7 @@ class AsyncSearchAgent(AsyncBaseAgent):
         # Step 6: LLM relevance filter using Groq (final sort remains by anchor status and citation velocity)
         if len(papers) > 0:
             logger.info(f"[{self.agent_id}] Applying LLM relevance filter to {len(papers)} candidate papers...")
-            try:
-                paper_snippets = ""
-                for i, p in enumerate(papers[:15]):
-                    t = p.get('title', '')
-                    ab = str(p.get('abstract', ''))[:200]
-                    paper_snippets += f"[{i}] {t}\n{ab}\n\n"
-
-                filter_prompt = (
-                    f"You are an academic reviewer selecting papers for: '{query}'.\n"
-                    "Output ONLY a valid JSON array of integer IDs for papers directly "
-                    "relevant to answering the query. "
-                    "Example: [0, 2, 4]\n\n"
-                    f"{paper_snippets}"
-                )
-                from groq import AsyncGroq
-                client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
-                groq_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
-                filter_res = await client.chat.completions.create(
-                    model=groq_model,
-                    messages=[{"role": "user", "content": filter_prompt}],
-                    temperature=0.0,
-                    max_tokens=64
-                )
-                content_str = filter_res.choices[0].message.content
-                match = re.search(r'\[[\d,\s]*\]', content_str)
-                if match:
-                    relevant_indices = json.loads(match.group(0))
-                    filtered_papers = [papers[i] for i in relevant_indices if i < len(papers)]
-                    if filtered_papers:
-                        # Ensure anchor papers are preserved at the top
-                        anchors = [p for p in papers if p.get("is_anchor")]
-                        for a in anchors:
-                            if a not in filtered_papers:
-                                filtered_papers.insert(0, a)
-                        papers = filtered_papers
-                        logger.info(f"[{self.agent_id}] LLM relevance filter retained {len(papers)} papers.")
-            except Exception as e:
-                logger.warning(f"[{self.agent_id}] LLM relevance filter skipped: {e}. Retaining raw paper list.")
+            papers = await self._filter_relevant_papers_with_llm(query, papers)
 
         # Final sort is by anchor status and citation velocity (descending)
         papers.sort(key=lambda x: (x.get("is_anchor", False), x.get("citation_velocity", 0)), reverse=True)
@@ -389,33 +399,67 @@ class AsyncSearchAgent(AsyncBaseAgent):
         # Step 7: Format and submit structured results to Orchestrator
         await self._submit_results(papers, query, task_id)
 
+    async def _filter_relevant_papers_with_llm(
+        self, query: str, papers: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Filter candidate papers for relevance using Groq with secondary model fallback."""
+        if not papers:
+            return papers
+        try:
+            paper_snippets = ""
+            for i, p in enumerate(papers[:15]):
+                t = p.get("title", "")
+                ab = str(p.get("abstract", ""))[:200]
+                paper_snippets += f"[{i}] {t}\n{ab}\n\n"
+
+            filter_prompt = (
+                f"You are an academic reviewer selecting papers for: '{query}'.\n"
+                "Output ONLY a valid JSON array of integer IDs for papers directly "
+                "relevant to answering the query. "
+                "Example: [0, 2, 4]\n\n"
+                f"{paper_snippets}"
+            )
+            content_str = await self._chat_with_groq_fallback(
+                [{"role": "user", "content": filter_prompt}],
+                temperature=0.0,
+                max_tokens=64,
+            )
+            if not content_str:
+                return papers
+            match = re.search(r"\[[\d,\s]*\]", content_str)
+            if match:
+                relevant_indices = json.loads(match.group(0))
+                filtered_papers = [papers[i] for i in relevant_indices if i < len(papers)]
+                if filtered_papers:
+                    anchors = [p for p in papers if p.get("is_anchor")]
+                    for a in anchors:
+                        if a not in filtered_papers:
+                            filtered_papers.insert(0, a)
+                    logger.info(f"[{self.agent_id}] LLM relevance filter retained {len(filtered_papers)} papers.")
+                    return filtered_papers
+        except Exception as e:
+            logger.warning(f"[{self.agent_id}] LLM relevance filter skipped: {e}. Retaining raw paper list.")
+        return papers
+
     async def _expand_query_with_llm(self, query: str, strategy: str) -> str:
         """Perform LLM query expansion to generate an academic Boolean search string."""
         expanded_query = query
         try:
-            from groq import AsyncGroq
-            client = AsyncGroq(api_key=os.getenv("GROQ_API_KEY"))
-            groq_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
-
             system_prompt = (
                 "You are an expert academic research librarian and scientist. "
                 "Provide an academic Boolean search string using AND, OR, and quotes for this topic. "
                 "Respond in this EXACT format:\n"
                 "QUERY: [Boolean search string]"
             )
-            if strategy == "broaden_perspectives":
-                system_prompt += " Capture alternative hypotheses, counter-arguments, and edge cases."
-
-            response = await client.chat.completions.create(
-                model=groq_model,
-                messages=[
+            raw_content = await self._chat_with_groq_fallback(
+                [
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Topic: {query}"}
+                    {"role": "user", "content": f"Topic: {query}"},
                 ],
                 temperature=0.2,
-                max_tokens=120
+                max_tokens=120,
             )
-            raw_text = response.choices[0].message.content.strip()
+            raw_text = (raw_content or "").strip()
 
             q_match = re.search(r"QUERY:\s*(.*)", raw_text, re.IGNORECASE)
             if q_match:

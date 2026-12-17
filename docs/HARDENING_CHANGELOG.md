@@ -233,3 +233,18 @@ Verified by building `docker-compose.optimized.yml`, booting RabbitMQ, the API, 
   - **Grounding saw a table of contents:** NLI received the first ~1,800 characters of each full-text PDF (title page and contents), so almost every verdict was neutral. It now gets the passages most relevant to each claim.
   - **Uncheckable citations:** when synthesis falls back to `openai/gpt-oss-20b` it may write "Source 3" instead of `[Title](URL)`; `link_source_references()` rewrites those into links. Uncited sentences are labelled "uncited" in the banner.
 - **Tests:** `tests/test_r1_models_and_worker_metrics.py`, `tests/test_r2_review_fixes.py`, `tests/integration/test_pipeline_over_rabbitmq.py`.
+
+---
+
+## Part 7 — Third Review (R3)
+
+- **A1:** Extracted `sync_chat_history()`, `start_new_chat()`, and `select_report_in_chat()` in `streamlit_app.py`, gating initial load on `history_initialized` and seeding `shown_reports` with all existing report paths so "New Research Query" and historical selection are preserved across reruns.
+- **A2:** Added `NOT GROUNDED` status (when `checked_claims > 0`, `supported_claims == 0`, `contradicted_claims == 0`) and `support_rate` (`supported_claims / checked_claims`) in `src/agents/async_fact_checker_agent.py`, updated `build_grounding_banner()` to display Support Rate and label `overall_confidence` as mean NLI confidence, updated `docs/USER_GUIDE.md`, and removed the item from `TODO.md`.
+- **A3:** Changed NLI `fact_check_cache` key hashing in `src/agents/async_fact_checker_agent.py` from `premise[:350]` to the full `premise` so longer context windows do not collide.
+- **A4:** Ran deduplicated Crossref DOI verification concurrently with `asyncio.gather(..., return_exceptions=True)` in `src/agents/async_fact_checker_agent.py` (exceptions map cleanly to `False`).
+- **A5:** Wired `CORE_API_KEY` (`Authorization: Bearer <key>`) into `AsyncExtractionAgent._fetch_core_open_access_text()` at request time when configured (omitted when unset, never logged).
+- **A6:** Reused `GROQ_MODEL` -> `"openai/gpt-oss-20b"` fallback across Groq query expansion and relevance filtering in `AsyncSearchAgent`, caching a single lazy `AsyncGroq` client per agent instance.
+- **A7:** Removed unreachable `broaden_perspectives` branch in `src/agents/async_search_agent.py` and unreachable `data_type == "search_results"` handler in `AsyncSynthesisAgent.handle_message()`.
+- **A8:** Fixed `RUN_IN_PROCESS_AGENTS` in `docs/CONTRIBUTING.md`, fixed `DataSubmitPayload` (`"grounding_check_results"`, etc.) and `sentinelarc.dlx` (`topic`, `#`) in `docs/API_REFERENCE.md`, made `scripts/{integration_test,performance_test,monitor_system}.py` read `SYNAPSE_API_URL` and `RABBITMQ_MGMT_URL` (targeting `docker-compose.yml`), and recorded deferred items in `TODO.md`.
+- **Reviewed, not changed:** `rabbitmq_prometheus` is enabled by default in the official `rabbitmq:3-management` image (scrape target verified up); shared SQLite file / single orchestrator, no DLQ consumer (`sentinelarc.dlq`), sync DB calls on event loops, no `mypy`, and Streamlit polling are deliberate or deferred trade-offs (last four tracked in `TODO.md`).
+- **Tests:** `tests/test_r3_review_fixes.py`.

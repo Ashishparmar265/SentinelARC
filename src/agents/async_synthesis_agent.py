@@ -186,10 +186,6 @@ class AsyncSynthesisAgent(AsyncBaseAgent):
         try:
             if message.msg_type == ACPMsgType.TASK_ASSIGN:
                 await self._handle_task_assignment(message)
-            elif message.msg_type == ACPMsgType.DATA_SUBMIT:
-                payload = DataSubmitPayload(**message.payload)
-                if payload.data_type == "search_results":
-                    await self._synthesize_research_report(payload.data, payload.task_id)
             else:
                 logger.warning(f"[{self.agent_id}] Unhandled message type: {message.msg_type.value}")
         except Exception as e:
