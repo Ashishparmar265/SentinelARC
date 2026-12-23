@@ -15,13 +15,19 @@ RUN pip install --no-cache-dir --upgrade pip \
 COPY src/ ./src/
 COPY streamlit_app.py .
 COPY .streamlit/ .streamlit/
-RUN mkdir -p /app/data /app/output /app/temp
+RUN mkdir -p /app/data /app/output /app/temp \
+    && groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin app \
+    && chmod -R a+rX /app \
+    && chown -R 10001:10001 /app/data /app/output /app/temp
 
 EXPOSE 8501
 
 # The dashboard talks to the agent API by URL
 ENV STREAMLIT_SERVER_ADDRESS=0.0.0.0
 ENV STREAMLIT_SERVER_PORT=8501
+
+USER 10001:10001
 
 CMD ["streamlit", "run", "streamlit_app.py", "--server.address=0.0.0.0", "--server.port=8501"]
 

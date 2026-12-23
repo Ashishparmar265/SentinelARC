@@ -35,7 +35,7 @@ Select a mode in the sidebar:
 
 ## 3. Inspecting & Exporting Reports
 
-- **Report Grounding Check Banner:** Displays `GROUNDED`, `PARTIALLY GROUNDED`, `CONTRADICTIONS DETECTED`, or `UNVERIFIED` (with `Unverified` confidence when no cited claims could be checked) alongside exact `supported` / `unsupported` / `contradicted` counts.
+- **Report Grounding Check Banner:** Displays `GROUNDED`, `PARTIALLY GROUNDED`, `NOT GROUNDED`, `CONTRADICTIONS DETECTED`, or `UNVERIFIED` alongside **Support Rate** (share of checked claims entailed by their cited source), **Grounding Confidence** (mean NLI confidence, or `Unverified` when nothing could be checked), and exact `supported` / `uncited` / `contradicted` counts.
 - **Comparative Technical Matrix:** Shows whether full text or abstract only (`📄 Full Text` vs `📝 Abstract`) was retrieved for each paper.
 - **Integrity Badge:** Displays the first 12 hex characters of the real `SHA-256` checksum read from `.meta.json` when available (no badge is shown if `checksum` is absent).
 - **Exports:** Download Markdown (`.md`), standalone HTML (`.html`), JSON sidecar metadata (`.meta.json`), or a formatted PDF (`reportlab`) directly from the report toolbar.

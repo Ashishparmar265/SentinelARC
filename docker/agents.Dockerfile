@@ -19,10 +19,16 @@ RUN pip install --no-cache-dir --upgrade pip \
 COPY src/ ./src/
 COPY async_main.py .
 
-# Create directories for volumes
-RUN mkdir -p /app/data /app/output /app/temp /app/logs
+# Create directories for volumes and non-root runtime user (UID/GID 10001)
+RUN mkdir -p /app/data /app/output /app/temp /app/logs \
+    && groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin app \
+    && chmod -R a+rX /app \
+    && chown -R 10001:10001 /app/data /app/output /app/temp /app/logs
 
 # Expose FastAPI gateway port
 EXPOSE 8000
+
+USER 10001:10001
 
 CMD ["python", "async_main.py"]

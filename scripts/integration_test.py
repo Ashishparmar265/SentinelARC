@@ -3,6 +3,7 @@
 Quick Integration Test
 
 Tests the running system via HTTP endpoints to validate Phase 1 functionality.
+Targets the `docker-compose.yml` stack (where ports 8000 and 15672 are published on localhost).
 """
 
 import asyncio
@@ -15,7 +16,7 @@ import aiohttp
 async def test_agents_api():
     """Test Agents FastAPI health endpoint."""
     print("🔍 Testing Agents API...")
-    api_url = os.getenv("SYNAPSE_API_URL", "http://localhost:8000")
+    api_url = os.getenv("SYNAPSE_API_URL", "http://localhost:8000").rstrip("/")
     async with aiohttp.ClientSession() as session:
         async with session.get(f"{api_url}/health") as resp:
             if resp.status == 200:
@@ -29,12 +30,13 @@ async def test_rabbitmq_management():
     """Test RabbitMQ Management API."""
     print("🐰 Testing RabbitMQ Management...")
 
+    rmq_mgmt_url = os.getenv("RABBITMQ_MGMT_URL", "http://localhost:15672").rstrip("/")
     user = os.getenv("RABBITMQ_DEFAULT_USER", "guest")
     password = os.getenv("RABBITMQ_DEFAULT_PASS", "guest")
     async with aiohttp.ClientSession() as session:
         try:
             # Test management interface
-            async with session.get("http://localhost:15672/api/overview",
+            async with session.get(f"{rmq_mgmt_url}/api/overview",
                                   auth=aiohttp.BasicAuth(user, password)) as resp:
                 if resp.status == 200:
                     overview = await resp.json()

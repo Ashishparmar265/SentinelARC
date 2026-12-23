@@ -624,6 +624,9 @@ class AsyncExtractionAgent(AsyncBaseAgent):
             url = "https://api.core.ac.uk/v3/search/works"
             params = {"q": query[:120], "limit": 3}
             headers = {"User-Agent": get_scholarly_user_agent()}
+            core_api_key = os.getenv("CORE_API_KEY", "").strip()
+            if core_api_key:
+                headers["Authorization"] = f"Bearer {core_api_key}"
 
             resp = await asyncio.to_thread(requests.get, url, params=params, headers=headers, timeout=8)
             if resp.status_code == 200:

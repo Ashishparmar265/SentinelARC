@@ -430,11 +430,15 @@ class AsyncOrchestratorAgent(AsyncBaseAgent):
                 try:
                     import uuid as _uuid
                     from pathlib import Path
+
+                    from .async_file_save_agent import REPORT_FILE_MODE, ensure_dir_0750
+
                     ts = now.strftime("%Y%m%d_%H%M%S")
                     fb_dir = Path("output/reports") / str(uid)
-                    fb_dir.mkdir(parents=True, exist_ok=True)
+                    ensure_dir_0750(fb_dir)
                     fb_path = fb_dir / f"research_report_{ts}_{workflow['task_id']}_{_uuid.uuid4().hex[:6]}_fallback.md"
                     fb_path.write_text(fallback_text, encoding="utf-8")
+                    os.chmod(fb_path, REPORT_FILE_MODE)
                     workflow["fallback_file_path"] = str(fb_path)
                 except Exception as fb_err:
                     logger.warning(f"[{self.agent_id}] Emergency fallback local write failed: {fb_err}")

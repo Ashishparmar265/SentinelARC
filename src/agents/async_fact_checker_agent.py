@@ -186,19 +186,37 @@ def build_grounding_banner(grounding_results: dict[str, Any] | None) -> str:
         )
 
     conf_pct = int(round(conf * 100)) if conf <= 1.0 else int(round(conf))
+    raw_support_rate = summary.get("support_rate")
+    if raw_support_rate is None and checked > 0:
+        raw_support_rate = supported / checked
+    support_pct = (
+        int(round(raw_support_rate * 100))
+        if raw_support_rate is not None and raw_support_rate <= 1.0
+        else int(round(raw_support_rate or 0))
+    )
+
     if contradicted > 0 or status == "CONTRADICTIONS DETECTED":
         icon = "🟠"
+    elif status == "NOT GROUNDED":
+        icon = "🔴"
     elif status == "GROUNDED":
         icon = "🟢"
     else:
         icon = "🔵"
 
+    status_note = (
+        f"*Cited claims were evaluated via NLI, but 0 of {checked} were entailed by their cited source.*"
+        if status == "NOT GROUNDED"
+        else "*Each cited sentence checked via NLI against its cited source text.*"
+    )
+
     lines = [
         "> [!NOTE]",
         "> ### 🛡️ Report Grounding Check",
-        f"> - **Grounding Status:** {icon} **{status}** — "
-        "*Each cited sentence checked via NLI against its cited source text.*",
-        f"> - **Grounding Confidence:** **{conf_pct}%** ({checked} cited claim(s) evaluated via NLI)",
+        f"> - **Grounding Status:** {icon} **{status}** — {status_note}",
+        f"> - **Support Rate:** {support_pct}% of checked claims entailed by their cited source "
+        f"({supported}/{checked})",
+        f"> - **Grounding Confidence:** **{conf_pct}%** (mean NLI confidence across {checked} cited claim(s))",
         f"> - **Claim Verdicts:** **{supported} supported** | "
         f"**{unsupported} uncited** | **{contradicted} contradicted** "
         f"({neutral} neutral; {unchecked} cited but unchecked; {checked}/{total} claims checked)",
@@ -483,13 +501,25 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         logger.info(f"[{self.agent_id}] 🔍 Initiating Report Grounding Check (Task: {task_id})...")
         await self._send_status_update("grounding_check_started", 10.0, task_id)
 
-        # Verify DOIs via Crossref for metadata completeness
+        # Verify DOIs concurrently via Crossref for metadata completeness
         doi_verification_map: dict[str, bool] = {}
+        unique_dois: list[str] = []
+        seen_dois: set[str] = set()
         for s in sources[:8]:
             doi = s.get("doi") if isinstance(s, dict) else None
             if doi and re.match(r"^10\.\d{4,9}/", doi.strip()):
                 clean_doi = doi.strip()
-                doi_verification_map[clean_doi] = await self._verify_doi_crossref_async(clean_doi)
+                if clean_doi not in seen_dois:
+                    seen_dois.add(clean_doi)
+                    unique_dois.append(clean_doi)
+
+        if unique_dois:
+            verify_results = await asyncio.gather(
+                *(self._verify_doi_crossref_async(d) for d in unique_dois),
+                return_exceptions=True,
+            )
+            for clean_doi, res in zip(unique_dois, verify_results, strict=True):
+                doi_verification_map[clean_doi] = False if isinstance(res, BaseException) else bool(res)
 
         claims = extract_report_claims(report_content)
         by_url, by_title = self._build_source_lookup(sources)
@@ -621,15 +651,19 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
 
         if checked_count == 0:
             overall_confidence: float | None = None
+            support_rate: float | None = None
             grounding_status = "UNVERIFIED"
         else:
             avg_score = sum(float(v["nli_confidence"]) for v in checked_items) / checked_count
             if contradicted_count > 0:
                 avg_score = max(0.0, avg_score - 0.08)
             overall_confidence = round(avg_score, 2)
+            support_rate = round(supported_count / checked_count, 2)
             if contradicted_count > 0:
                 grounding_status = "CONTRADICTIONS DETECTED"
-            elif supported_count > 0 and unsupported_count == 0 and neutral_count == 0 and unchecked_count == 0:
+            elif supported_count == 0:
+                grounding_status = "NOT GROUNDED"
+            elif unsupported_count == 0 and neutral_count == 0 and unchecked_count == 0:
                 grounding_status = "GROUNDED"
             else:
                 grounding_status = "PARTIALLY GROUNDED"
@@ -643,6 +677,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
             "neutral_claims": neutral_count,
             "unchecked_claims": unchecked_count,
             "numerical_verified": numerical_verified_count,
+            "support_rate": support_rate,
             "overall_confidence": overall_confidence,
             "verification_status": "unverified" if overall_confidence is None else "checked",
             "grounding_status": grounding_status,
@@ -702,7 +737,7 @@ class AsyncFactCheckerAgent(AsyncBaseAgent):
         Classifies Claim (Hypothesis) against Cited Source Text (Premise) into
         ENTAILMENT, CONTRADICTION, or NEUTRAL.
         """
-        cache_key = hashlib.sha256((premise[:350] + "::" + hypothesis).encode("utf-8")).hexdigest()
+        cache_key = hashlib.sha256((premise + "::" + hypothesis).encode("utf-8")).hexdigest()
         cached = self._check_fact_cache(cache_key)
         if cached:
             return cached

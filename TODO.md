@@ -14,5 +14,8 @@
 - [ ] **Production Monitoring & Alerting:** Configure Grafana alert rules for stuck workflows, Groq error rates, and RabbitMQ dead-letter queue depth; wire `src/quality.py` into scheduled report quality audits.
 - [ ] **Proxy-Side `HttpOnly` Auth Cookies:** Terminate session cookies at Caddy or an auth proxy rather than setting client-side cookies in Streamlit.
 - [ ] **Container-Level E2E in CI:** Boot `docker-compose.optimized.yml` in CI and drive one research request through the real containers (the in-process pipeline already runs over a real broker in `tests/integration/test_pipeline_over_rabbitmq.py`).
-- [ ] **Grounding Confidence Metric:** Report the share of checked claims that are supported instead of the mean NLI confidence, which reads oddly when most verdicts are neutral.
+- [ ] **Dead-Letter Queue Consumer:** Add an alerting or replay consumer for `sentinelarc.dlq` messages instead of leaving rejected deliveries unconsumed.
+- [ ] **Async Database Access:** Move synchronous SQLAlchemy and `sqlite3` calls off agent/API event loops (via `asyncio.to_thread` or `aiosqlite`).
+- [ ] **Static Type Checking (`mypy`):** Enforce type annotations with `mypy` in local tooling and CI alongside `ruff` and `bandit`.
+- [ ] **Push-Based UI Progress Updates:** Replace the `streamlit_app.py` polling rerun loop with `st.fragment` or server-pushed updates.
 - [ ] **Experimental Prototype Work:** CRIU checkpoint/restore ideas live solely in [`phantom-supervisor/README.md`](phantom-supervisor/README.md) as unscheduled experimental future work.

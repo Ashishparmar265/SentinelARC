@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import sqlite3
+import stat
 import tempfile
 import uuid
 from contextlib import closing
@@ -33,6 +34,23 @@ from ..protocols.acp_schema import (
 from .async_base_agent import AsyncBaseAgent
 
 logger = logging.getLogger(__name__)
+
+# Report directory/file modes: owner rwx/rw + group rx/r so host operators in GID 10001 can read backups
+# without exposing multi-tenant reports to world access (0o750 dirs, 0o640 files instead of 0o600 tempfiles).
+REPORT_DIR_MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP
+REPORT_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP
+
+
+def ensure_dir_0750(dir_path: Path) -> None:
+    """Create missing directories with restricted group-readable permissions (0o750)."""
+    missing: list[Path] = []
+    cur = dir_path
+    while not cur.exists() and cur != cur.parent:
+        missing.append(cur)
+        cur = cur.parent
+    for d in reversed(missing):
+        d.mkdir(exist_ok=True)
+        os.chmod(d, REPORT_DIR_MODE)
 
 
 class AsyncFileSaveAgent(AsyncBaseAgent):
@@ -85,7 +103,7 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
     def _write_atomic_direct(self, file_path: str, content: str) -> tuple[int, str]:
         """Direct atomic write fallback using temporary file and atomic replace."""
         target_path = Path(file_path).resolve()
-        target_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_dir_0750(target_path.parent)
         content_bytes = content.encode("utf-8")
         checksum = hashlib.sha256(content_bytes).hexdigest()
 
@@ -95,6 +113,8 @@ class AsyncFileSaveAgent(AsyncBaseAgent):
             os.fsync(tmp.fileno())
             tmp_path = Path(tmp.name)
 
+        # NamedTemporaryFile defaults to 0o600; grant group read (0o640) while keeping world access blocked.
+        os.chmod(tmp_path, REPORT_FILE_MODE)
         tmp_path.replace(target_path)
         return len(content_bytes), checksum
 

@@ -70,7 +70,7 @@ All inter-agent communication over RabbitMQ uses Pydantic models in `src/protoco
 * `ACPMsgType`: `TASK_ASSIGN`, `STATUS_UPDATE`, `DATA_SUBMIT`, `VALIDATION_REQUEST`, `VALIDATION_RESPONSE`, `LOG_BROADCAST`.
 * `TaskAssignPayload`: `task_type` (`"start_research"`, `"web_search"`, `"batch_extract"`, `"synthesize_research"`, `"grounding_check"`, `"save_file"`), `task_data`, `priority`.
 * `StatusUpdatePayload`: `status`, `progress`, `task_id`.
-* `DataSubmitPayload`: `data_type` (`"search_results"`, `"extracted_content_batch"`, `"synthesis_report"`, `"grounding_results"`, `"file_save_result"`), `data`, `source`, `task_id`.
+* `DataSubmitPayload`: `data_type` (`"search_results"`, `"extracted_content_batch"`, `"extracted_content"`, `"synthesis_report"`, `"grounding_check_results"`, `"file_save_result"`, plus logger telemetry `"system_alert"`, `"log_report"`, `"logger_status"`), `data`, `source`, `task_id`.
 * `LogBroadcastPayload`: `level`, `message`, `component`.
 
 ---
@@ -81,7 +81,7 @@ All inter-agent communication over RabbitMQ uses Pydantic models in `src/protoco
 |---|---|---|---|
 | Direct agent messages | `sentinelarc.direct` (`direct`) | `agent.<agent_id>` (routing key `<agent_id>`) | Durable queues, manual ACKs, dead-lettered to `sentinelarc.dlx` |
 | Topic broadcasts | `sentinelarc.topic.<topic>` (`topic`) | Durable subscriber queue `agent.<subscriber_id>.topic.<topic>` | Used for `logs` topic consumed by `logger_agent` |
-| Dead-letter queue | `sentinelarc.dlx` (`fanout`) | `sentinelarc.dlq` | Receives rejected/nacked messages (`requeue=False`) |
+| Dead-letter queue | `sentinelarc.dlx` (`topic`, bound with `#`) | `sentinelarc.dlq` | Receives rejected/nacked messages (`requeue=False`) |
 
 ---
 
