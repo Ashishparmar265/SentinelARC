@@ -436,9 +436,22 @@ def _load_script_module(rel_path: str, mod_name: str, monkeypatch: pytest.Monkey
         monkeypatch.setitem(sys.modules, "psutil", types.ModuleType("psutil"))
     if "aiohttp" not in sys.modules:
         fake_aiohttp = types.ModuleType("aiohttp")
-        fake_aiohttp.ClientSession = object  # type: ignore[attr-defined]
-        fake_aiohttp.BasicAuth = lambda u, p: (u, p)  # type: ignore[attr-defined]
-        fake_aiohttp.ClientTimeout = lambda **kw: kw  # type: ignore[attr-defined]
+
+        class _FakeClientSession:
+            pass
+
+        class _FakeBasicAuth:
+            def __init__(self, login: str = "", password: str = ""):
+                self.login = login
+                self.password = password
+
+        class _FakeClientTimeout:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        fake_aiohttp.ClientSession = _FakeClientSession  # type: ignore[attr-defined]
+        fake_aiohttp.BasicAuth = _FakeBasicAuth  # type: ignore[attr-defined]
+        fake_aiohttp.ClientTimeout = _FakeClientTimeout  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "aiohttp", fake_aiohttp)
 
     spec = importlib.util.spec_from_file_location(mod_name, PROJECT_ROOT / rel_path)
