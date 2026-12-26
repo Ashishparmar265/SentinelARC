@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import requests
@@ -174,4 +175,16 @@ def test_brand_logo_assets_and_helpers():
 
     wordmark = render_brand_wordmark()
     assert "Sentinel" in wordmark and "ARC" in wordmark
+
+
+def test_docker_copies_assets_and_ui_keeps_sidebar_toggle_and_sticky_topbar():
+    dockerfile = (Path(__file__).resolve().parents[1] / "docker" / "streamlit.Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    assert "COPY assets/ ./assets/" in dockerfile
+
+    ui_src = (Path(__file__).resolve().parents[1] / "streamlit_app.py").read_text(encoding="utf-8")
+    assert "sa-topbar-marker" in ui_src
+    assert "position: sticky !important;" in ui_src
+    assert '[data-testid="stExpandSidebarButton"]' in ui_src
 

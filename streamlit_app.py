@@ -224,82 +224,49 @@ def _flush_pending_cookie_script():
         components.html(html_snippet, height=0, width=0)
 
 
-def _login_bg_mesh_url() -> str:
-    """Return subtle inline SVG constellation mesh data URI for login background."""
-    svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="420" height="420" viewBox="0 0 420 420">'
-        '<g stroke="#cbd5e1" stroke-width="1" opacity="0.55" fill="none">'
-        '<path d="M40,60 L140,95 L220,35 L330,110 L380,45"/>'
-        '<path d="M140,95 L180,200 L290,220 L330,110"/>'
-        '<path d="M40,60 L90,185 L180,200 L110,310 L230,340 L290,220"/>'
-        '<path d="M180,200 L230,340 L360,310 L290,220"/>'
-        '<path d="M25,260 L90,185 L220,35"/>'
-        "</g>"
-        '<g fill="#94a3b8" opacity="0.55">'
-        '<circle cx="40" cy="60" r="3"/><circle cx="140" cy="95" r="3.5"/>'
-        '<circle cx="220" cy="35" r="3"/><circle cx="330" cy="110" r="3.5"/>'
-        '<circle cx="380" cy="45" r="2.5"/><circle cx="180" cy="200" r="4"/>'
-        '<circle cx="290" cy="220" r="3.5"/><circle cx="90" cy="185" r="3"/>'
-        '<circle cx="110" cy="310" r="2.5"/><circle cx="230" cy="340" r="3.5"/>'
-        '<circle cx="360" cy="310" r="3"/><circle cx="25" cy="260" r="2.5"/>'
-        "</g></svg>"
-    )
-    return f'url("data:image/svg+xml,{quote(svg)}")'
-
-
 def show_login_page():
-    mesh_bg = _login_bg_mesh_url()
     sys_status = get_system_status_summary()
     left_badge, right_badge = build_login_status_badges(sys_status)
 
     st.markdown(
-        f"""
+        """
         <style>
           @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-          html, body, [class*="css"], .stApp {{
+          html, body, [class*="css"], .stApp {
             font-family: 'Inter', sans-serif !important;
             background-color: #f8fafc !important;
             color: #0f172a;
-          }}
-          .stApp {{
-            background-image: {mesh_bg}, {mesh_bg};
-            background-position: top -20px right -20px, bottom -20px left -20px;
-            background-repeat: no-repeat, no-repeat;
-            background-size: 420px 420px, 420px 420px;
-          }}
-          section[data-testid="stSidebar"],
-          [data-testid="collapsedControl"],
+          }
           #MainMenu,
           footer,
+          [data-testid="stMainMenu"],
           [data-testid="stToolbar"],
-          [data-testid="stDecoration"] {{
+          [data-testid="stDecoration"],
+          header[data-testid="stHeader"] {
             display: none !important;
-          }}
-          header[data-testid="stHeader"] {{
-            background: transparent !important;
-          }}
-          [data-testid="stMainBlockContainer"] {{
+          }
+          [data-testid="stMainBlockContainer"] {
             max-width: 500px !important;
             margin: 20px auto 32px auto !important;
             padding: 0 14px !important;
-          }}
-          div[data-testid="stVerticalBlockBorderWrapper"] {{
+          }
+          div[data-testid="stVerticalBlockBorderWrapper"] {
             background: #ffffff !important;
             border: 1px solid #e2e8f0 !important;
             border-radius: 18px !important;
             padding: 28px 30px 22px 30px !important;
             box-shadow: 0 14px 40px -12px rgba(15, 23, 42, 0.08) !important;
-          }}
-          [data-testid="stForm"] {{
+          }
+          [data-testid="stForm"] {
             border: none !important;
             padding: 0 !important;
             background: transparent !important;
-          }}
-          .login-brand-wrap {{
+          }
+          .login-brand-wrap {
             text-align: center;
             margin-bottom: 12px;
-          }}
-          .login-brand-row {{
+          }
+          .login-brand-row {
             display: inline-flex;
             align-items: center;
             gap: 8px;
@@ -308,21 +275,21 @@ def show_login_page():
             color: #0f172a;
             letter-spacing: -0.025em;
             line-height: 1.15;
-          }}
-          .login-brand-sub {{
+          }
+          .login-brand-sub {
             font-size: 13px;
             color: #64748b;
             margin-top: 5px;
-          }}
-          .login-status-row {{
+          }
+          .login-status-row {
             display: flex;
             align-items: center;
             justify-content: center;
             flex-wrap: wrap;
             gap: 12px;
             margin: 10px 0 16px 0;
-          }}
-          .ls-pill {{
+          }
+          .ls-pill {
             display: inline-flex;
             align-items: center;
             gap: 6px;
@@ -330,87 +297,87 @@ def show_login_page():
             font-weight: 600;
             padding: 4px 12px;
             border-radius: 9999px;
-          }}
-          .ls-pill-green {{
+          }
+          .ls-pill-green {
             background: #16a34a;
             color: #ffffff;
-          }}
-          .ls-pill-amber {{
+          }
+          .ls-pill-amber {
             background: #fef3c7;
             color: #92400e;
             border: 1px solid #fde68a;
-          }}
-          .ls-pill-offline {{
+          }
+          .ls-pill-offline {
             background: #f1f5f9;
             color: #475569;
             border: 1px solid #cbd5e1;
-          }}
-          .ls-broker {{
+          }
+          .ls-broker {
             display: inline-flex;
             align-items: center;
             gap: 5px;
             font-size: 12.5px;
             font-weight: 500;
             color: #334155;
-          }}
-          .ls-broker-amber {{ color: #b45309; }}
-          .ls-broker-offline {{ color: #64748b; }}
+          }
+          .ls-broker-amber { color: #b45309; }
+          .ls-broker-offline { color: #64748b; }
 
           /* Pill Mode Toggle */
-          [data-testid="stSegmentedControl"] {{
+          [data-testid="stSegmentedControl"] {
             display: flex !important;
             justify-content: center !important;
             margin: 2px 0 10px 0 !important;
-          }}
-          [data-testid="stSegmentedControl"] > div {{
+          }
+          [data-testid="stSegmentedControl"] > div {
             background: #f1f5f9 !important;
             border: 1px solid #e2e8f0 !important;
             border-radius: 9999px !important;
             padding: 3px !important;
             width: fit-content !important;
-          }}
-          [data-testid="stSegmentedControl"] button {{
+          }
+          [data-testid="stSegmentedControl"] button {
             border-radius: 9999px !important;
             font-size: 13px !important;
             font-weight: 500 !important;
             padding: 5px 20px !important;
             color: #475569 !important;
-          }}
+          }
           [data-testid="stSegmentedControl"] button[aria-checked="true"],
-          [data-testid="stSegmentedControl"] button[aria-pressed="true"] {{
+          [data-testid="stSegmentedControl"] button[aria-pressed="true"] {
             background: #2563eb !important;
             color: #ffffff !important;
             font-weight: 600 !important;
             box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25) !important;
-          }}
+          }
 
-          .login-heading {{
+          .login-heading {
             text-align: center;
             margin: 6px 0 16px 0;
-          }}
-          .login-heading h2 {{
+          }
+          .login-heading h2 {
             font-size: 22px;
             font-weight: 700;
             color: #0f172a;
             margin: 0 0 4px 0;
             letter-spacing: -0.02em;
-          }}
-          .login-heading p {{
+          }
+          .login-heading p {
             font-size: 13px;
             color: #64748b;
             margin: 0;
-          }}
-          [data-baseweb="input"] {{
+          }
+          [data-baseweb="input"] {
             border-radius: 10px !important;
             border-color: #cbd5e1 !important;
             background-color: #ffffff !important;
-          }}
-          [data-baseweb="input"]:focus-within {{
+          }
+          [data-baseweb="input"]:focus-within {
             border-color: #2563eb !important;
             box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14) !important;
-          }}
+          }
           div.stButton > button[kind="primary"],
-          div[data-testid="stFormSubmitButton"] > button[kind="primary"] {{
+          div[data-testid="stFormSubmitButton"] > button[kind="primary"] {
             background-color: #2563eb !important;
             border-color: #2563eb !important;
             color: #ffffff !important;
@@ -418,27 +385,27 @@ def show_login_page():
             font-weight: 600 !important;
             font-size: 14px !important;
             min-height: 44px !important;
-          }}
+          }
           div.stButton > button[kind="primary"]:hover,
-          div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {{
+          div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {
             background-color: #1d4ed8 !important;
             border-color: #1d4ed8 !important;
-          }}
-          .login-forgot-details {{
+          }
+          .login-forgot-details {
             text-align: right;
             padding-top: 8px;
-          }}
-          .login-forgot-details summary {{
+          }
+          .login-forgot-details summary {
             list-style: none;
             cursor: pointer;
             font-size: 12.5px;
             font-weight: 500;
             color: #2563eb;
-          }}
-          .login-forgot-details summary::-webkit-details-marker {{
+          }
+          .login-forgot-details summary::-webkit-details-marker {
             display: none;
-          }}
-          .login-forgot-note {{
+          }
+          .login-forgot-note {
             margin-top: 6px;
             text-align: left;
             font-size: 11.5px;
@@ -448,8 +415,8 @@ def show_login_page():
             border: 1px solid #e2e8f0;
             border-radius: 8px;
             padding: 8px 10px;
-          }}
-          .login-security-note {{
+          }
+          .login-security-note {
             display: flex;
             align-items: flex-start;
             gap: 9px;
@@ -461,14 +428,14 @@ def show_login_page():
             font-size: 12px;
             line-height: 1.45;
             color: #92400e;
-          }}
-          .login-footer-line {{
+          }
+          .login-footer-line {
             text-align: center;
             font-size: 11px;
             color: #64748b;
             margin-top: 16px;
             padding-top: 4px;
-          }}
+          }
         </style>
         """,
         unsafe_allow_html=True,
@@ -590,6 +557,7 @@ def show_login_page():
                             st.session_state["_pending_cookie_html"] = build_set_session_cookie_html(
                                 token, max_age
                             )
+                            st.session_state["_reset_sidebar_once"] = True
 
                             st.toast("👋 Welcome back to SentinelARC!")
                             st.rerun()
@@ -1394,6 +1362,25 @@ def main():
             else:
                 st.session_state["_pending_cookie_html"] = build_clear_session_cookie_html()
 
+    if not st.session_state.get("authenticated"):
+        _flush_pending_cookie_script()
+        show_login_page()
+        return
+
+    _flush_pending_cookie_script()
+    if st.session_state.pop("_reset_sidebar_once", False):
+        components.html(
+            "<script>(function(){try{"
+            "Object.keys(window.parent.localStorage).forEach(function(k){"
+            "if(k.indexOf('stSidebarCollapsed')===0){window.parent.localStorage.removeItem(k);}"
+            "});"
+            "var btn=window.parent.document.querySelector('[data-testid=\"stExpandSidebarButton\"]');"
+            "if(btn){btn.click();}"
+            "}catch(e){}})();</script>",
+            height=0,
+            width=0,
+        )
+
     # Modern SaaS CSS Design
     st.markdown(
         """
@@ -1410,26 +1397,49 @@ def main():
             font-family: 'JetBrains Mono', monospace !important;
           }
 
-          /* Hide Streamlit chrome cleanly while keeping sidebar collapse accessible */
-          #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"],
+          /* Hide Streamlit chrome cleanly while keeping sidebar toggle accessible */
+          #MainMenu,
+          footer,
+          [data-testid="stMainMenu"],
+          [data-testid="stToolbarActions"],
+          [data-testid="stDecoration"],
           [data-testid="stStatusWidget"] {
-            visibility: hidden;
+            display: none !important;
           }
           header[data-testid="stHeader"] {
             background: transparent !important;
-            height: 2.2rem !important;
+            pointer-events: none !important;
+            z-index: 1000 !important;
+            height: 2.75rem !important;
+          }
+          header[data-testid="stHeader"] [data-testid="stToolbar"],
+          header[data-testid="stHeader"] [data-testid="stExpandSidebarButton"],
+          header[data-testid="stHeader"] button {
+            visibility: visible !important;
+            pointer-events: auto !important;
+          }
+          div[data-testid="stElementContainer"]:has(> div > style),
+          div[data-testid="stElementContainer"]:has(> iframe[height="0"]) {
+            position: absolute !important;
+            height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
           }
           [data-testid="stMainBlockContainer"] {
             max-width: 1020px;
-            padding-top: 0.75rem !important;
+            padding-top: 0.35rem !important;
             padding-bottom: 6.5rem !important;
           }
 
           /* Sidebar Styling */
           section[data-testid="stSidebar"] {
+            display: flex !important;
             background-color: #ffffff !important;
             border-right: 1px solid #e2e8f0;
             box-shadow: 2px 0 12px rgba(15, 23, 42, 0.02);
+          }
+          section[data-testid="stSidebar"][aria-expanded="true"] {
             min-width: 276px !important;
             max-width: 296px !important;
           }
@@ -1600,6 +1610,20 @@ def main():
           .sb-dot-amber { background: #f59e0b; }
           .sb-dot-red { background: #ef4444; }
 
+          /* Sticky Top Bar Row inside stMain */
+          div[data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"]
+          > [data-testid="stLayoutWrapper"]:has(.sa-topbar-marker),
+          div[data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"]
+          > [data-testid="stHorizontalBlock"]:has(.sa-topbar-marker) {
+            position: sticky !important;
+            top: 0 !important;
+            z-index: 990 !important;
+            background: rgba(248, 250, 252, 0.96) !important;
+            backdrop-filter: blur(8px);
+            padding: 8px 0 8px 0 !important;
+            margin-bottom: 10px !important;
+          }
+
           /* Top Bar Container */
           .sentinel-top-bar {
             display: flex;
@@ -1610,7 +1634,7 @@ def main():
             background: #ffffff;
             border: 1px solid #e2e8f0;
             border-radius: 12px;
-            margin-bottom: 18px;
+            margin-bottom: 0;
             box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
           }
           .brand-title {
@@ -1650,7 +1674,7 @@ def main():
             align-items: center;
             justify-content: flex-end;
             gap: 8px;
-            padding-top: 8px;
+            padding-top: 0;
             font-size: 13.5px;
             color: #0f172a;
             font-weight: 600;
@@ -1838,40 +1862,10 @@ def main():
           [data-testid="stChatInputSubmitButton"]:hover {
             background-color: #1d4ed8 !important;
           }
-
-          /* Empty Welcome Card */
-          .welcome-hero {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 16px;
-            padding: 36px 32px;
-            text-align: center;
-            margin: 28px auto 18px auto;
-            max-width: 680px;
-            box-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.04);
-          }
-          .welcome-hero h2 {
-            font-size: 22px;
-            font-weight: 700;
-            color: #0f172a;
-            margin: 8px 0 6px 0;
-          }
-          .welcome-hero p {
-            font-size: 13.5px;
-            color: #64748b;
-            margin: 0;
-          }
         </style>
         """,
         unsafe_allow_html=True,
     )
-
-    if not st.session_state.get("authenticated"):
-        _flush_pending_cookie_script()
-        show_login_page()
-        return
-
-    _flush_pending_cookie_script()
 
     user_id = st.session_state.get("user_id")
     username = st.session_state.get("username", "User")
@@ -1912,25 +1906,23 @@ def main():
         badge_cls = "status-badge status-badge-amber"
         badge_text = f"● {html.escape(gw_info['label'], quote=True)}"
 
-    top_col1, top_col2 = st.columns([0.74, 0.26])
+    top_col1, top_col2 = st.columns([0.74, 0.26], vertical_alignment="center")
     with top_col1:
-        st.markdown(
-            f"""
-            <div class="sentinel-top-bar">
-              <span class="brand-title" style="display:inline-flex;align-items:center;gap:7px;">
-                {render_logo_img(24)}
-                <span>{render_brand_wordmark()}</span>
-              </span>
-              <span class="{badge_cls}">{badge_text}</span>
-              <span class="sources-strip">
-                📚 Sources: OpenAlex • arXiv • PubMed • Crossref • Semantic Scholar
-              </span>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        top_html = (
+            '<div class="sentinel-top-bar">'
+            '<span class="sa-topbar-marker" style="display:none"></span>'
+            '<span class="brand-title" style="display:inline-flex;align-items:center;gap:7px;">'
+            f"{render_logo_img(24)}<span>{render_brand_wordmark()}</span>"
+            "</span>"
+            f'<span class="{badge_cls}">{badge_text}</span>'
+            '<span class="sources-strip">'
+            "📚 Sources: OpenAlex • arXiv • PubMed • Crossref • Semantic Scholar"
+            "</span>"
+            "</div>"
         )
+        st.markdown(top_html, unsafe_allow_html=True)
     with top_col2:
-        user_c1, user_c2 = st.columns([0.52, 0.48])
+        user_c1, user_c2 = st.columns([0.52, 0.48], vertical_alignment="center")
         with user_c1:
             safe_username = html.escape(str(username), quote=True)
             st.markdown(
@@ -1951,18 +1943,16 @@ def main():
 
     # ── SIDEBAR (Navigation, Mode Switch, History & Live System Status) ──
     with st.sidebar:
-        st.markdown(
-            f"""
-            <div class="sb-brand">
-              <span class="sb-brand-icon">{render_logo_img(34)}</span>
-              <div>
-                <div class="sb-brand-title">{render_brand_wordmark()}</div>
-                <div class="sb-brand-sub">Multi-Agent Academic Engine</div>
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        sb_brand_html = (
+            '<div class="sb-brand">'
+            f'<span class="sb-brand-icon">{render_logo_img(34)}</span>'
+            "<div>"
+            f'<div class="sb-brand-title">{render_brand_wordmark()}</div>'
+            '<div class="sb-brand-sub">Multi-Agent Academic Engine</div>'
+            "</div>"
+            "</div>"
         )
+        st.markdown(sb_brand_html, unsafe_allow_html=True)
 
         if st.button("+ New Research Session", use_container_width=True, key="btn_new_chat", type="primary"):
             start_new_chat(st.session_state, all_reports)
@@ -2116,31 +2106,6 @@ def main():
 
     # ── CHAT & REPORT STREAM ───────────────────────────────────────────
     history_items = st.session_state["chat_history"]
-    if not history_items and not st.session_state.get("is_researching"):
-        st.markdown(
-            f"""
-            <div class="welcome-hero">
-              <div style="margin-bottom: 8px;">{render_logo_img(52)}</div>
-              <h2>{render_brand_wordmark()} Literature &amp; AI Workspace</h2>
-              <p>
-                Run multi-agent academic synthesis with claim-level NLI grounding checks
-                or switch to General AI Chat from the sidebar.
-              </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        starter_queries = [
-            "Survey recent RAG hallucination benchmarks",
-            "Compare LLM agent security defenses",
-            "Transformer KV-cache compression methods",
-        ]
-        chip_cols = st.columns(len(starter_queries))
-        for chip_idx, starter_q in enumerate(starter_queries):
-            with chip_cols[chip_idx]:
-                if st.button(starter_q, key=f"starter_chip_{chip_idx}", use_container_width=True):
-                    st.session_state["pending_query"] = starter_q
-                    st.rerun()
 
     for idx, item in enumerate(history_items):
         if item["type"] == "user":
@@ -2297,12 +2262,10 @@ def main():
         _render_live_stepper_fragment(user_id)
 
     # ── DOCKED BOTTOM PROMPT BAR ───────────────────────────────────────
-    chat_prompt = st.chat_input(
+    submitted_prompt = st.chat_input(
         "Enter academic topic, paper claim, or research question...",
         key="main_chat_input",
     )
-    pending_prompt = st.session_state.pop("pending_query", "")
-    submitted_prompt = chat_prompt or pending_prompt
 
     if submitted_prompt and submitted_prompt.strip():
         clean_prompt = submitted_prompt.strip()
